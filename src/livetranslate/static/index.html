@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>LiveTranslate — 实时法中字幕</title>
+  <style>
+    :root {
+      --bg: #000000;
+      --zh-color: #ffffff;
+      --zh-old: #a8b0bc;
+      --fr-color: #d8c88a;
+      --fr-old: #7f785c;
+      --panel-bg: rgba(18, 20, 26, 0.92);
+      --border: rgba(255, 255, 255, 0.14);
+      --accent: #38bdf8;
+      --zh-size: 48px;
+      --fr-size: 24px;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    html, body {
+      height: 100%;
+      width: 100%;
+      background: var(--bg);
+      color: var(--zh-color);
+      font-family: "Noto Sans SC", "PingFang SC", "Microsoft YaHei", system-ui, -apple-system, sans-serif;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Top floating toolbar (auto-hides in kiosk/TV viewing) */
+    #toolbar {
+      position: fixed;
+      top: 0;
+      left: 0;
+      right: 0;
+      z-index: 20;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+      padding: 12px 20px;
+      background: var(--panel-bg);
+      border-bottom: 1px solid var(--border);
+      backdrop-filter: blur(10px);
+      transition: transform 0.25s ease, opacity 0.25s ease;
+    }
+
+    #toolbar.hidden {
+      transform: translateY(-100%);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .status-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 12px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 14px;
+      color: #e5e7eb;
+    }
+
+    .dot {
+      width: 10px;
+      height: 10px;
+      border-radius: 50%;
+      background: #6b7280;
+    }
+    .dot.listening { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+    .dot.paused { background: #f59e0b; }
+    .dot.error { background: #ef4444; }
+    .dot.starting { background: #38bdf8; }
+
+    .meter-wrap {
+      width: 64px;
+      height: 8px;
+      border-radius: 4px;
+      background: rgba(255, 255, 255, 0.12);
+      overflow: hidden;
+    }
+    .meter-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #22c55e, #eab308, #ef4444);
+      transition: width 0.12s linear;
+    }
+
+    select, button {
+      background: rgba(255, 255, 255, 0.1);
+      color: #f3f4f6;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 12px;
+      font-size: 14px;
+      cursor: pointer;
+      outline: none;
+    }
+    select:hover, button:hover { background: rgba(255, 255, 255, 0.18); }
+    button.active { border-color: var(--accent); color: var(--accent); }
+    select { max-width: 340px; }
+    option { background: #111827; color: #f3f4f6; }
+
+    .spacer { flex: 1; }
+
+    /* Minimal corner badge when toolbar is hidden */
+    #mini-status {
+      position: fixed;
+      top: 12px;
+      right: 16px;
+      z-index: 15;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      padding: 6px 10px;
+      border-radius: 999px;
+      background: rgba(255, 255, 255, 0.06);
+      font-size: 12px;
+      color: rgba(255, 255, 255, 0.55);
+      cursor: pointer;
+      transition: opacity 0.2s ease;
+    }
+    #mini-status:hover { color: #fff; background: rgba(255, 255, 255, 0.16); }
+
+    /* Main scrolling subtitle area */
+    #stage {
+      height: 100vh;
+      width: 100%;
+      overflow-y: auto;
+      padding: 76px 5vw 10vh 5vw;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+      scroll-behavior: smooth;
+    }
+
+    #subtitles {
+      display: flex;
+      flex-direction: column;
+      gap: 28px;
+      width: 100%;
+      max-width: 1600px;
+      margin: 0 auto;
+    }
+
+    .entry {
+      padding: 8px 4px;
+      border-left: 4px solid transparent;
+      padding-left: 18px;
+      transition: opacity 0.35s ease, border-color 0.35s ease;
+    }
+
+    .entry.old {
+      opacity: 0.62;
+    }
+    .entry.old .zh { color: var(--zh-old); }
+    .entry.old .fr { color: var(--fr-old); }
+
+    .entry.latest {
+      opacity: 1;
+      border-left-color: var(--accent);
+    }
+
+    .fr {
+      font-size: var(--fr-size);
+      line-height: 1.4;
+      color: var(--fr-color);
+      margin-bottom: 6px;
+      font-weight: 400;
+      letter-spacing: 0.01em;
+    }
+
+    .zh {
+      font-size: var(--zh-size);
+      line-height: 1.38;
+      color: var(--zh-color);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+    }
+
+    .zh.pending::after {
+      content: " ▍";
+      color: var(--accent);
+      animation: blink 0.9s infinite;
+    }
+
+    @keyframes blink {
+      0%, 49% { opacity: 1; }
+      50%, 100% { opacity: 0.15; }
+    }
+
+    .meta {
+      margin-top: 6px;
+      font-size: 13px;
+      color: rgba(255, 255, 255, 0.38);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      display: none;
+    }
+    body.show-meta .meta { display: block; }
+    body.hide-fr .fr { display: none; }
+
+    #empty-hint {
+      position: fixed;
+      inset: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      gap: 14px;
+      color: rgba(255, 255, 255, 0.45);
+      pointer-events: none;
+      text-align: center;
+      padding: 24px;
+    }
+    #empty-hint h1 { font-size: 32px; font-weight: 500; color: rgba(255, 255, 255, 0.75); }
+    #empty-hint p { font-size: 18px; max-width: 680px; line-height: 1.6; }
+    #empty-hint.hidden { display: none; }
+
+    #error-banner {
+      display: none;
+      position: fixed;
+      bottom: 20px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 25;
+      background: rgba(185, 28, 28, 0.92);
+      color: #fff;
+      padding: 10px 18px;
+      border-radius: 10px;
+      font-size: 15px;
+      max-width: 90vw;
+    }
+    #error-banner.show { display: block; }
+  </style>
+</head>
+<body>
+  <div id="toolbar">
+    <div class="status-pill">
+      <span id="status-dot" class="dot"></span>
+      <span id="status-text">连接中...</span>
+      <div class="meter-wrap" title="音频电平"><div id="meter-fill" class="meter-fill"></div></div>
+    </div>
+
+    <select id="source-select" title="选择音频输入源">
+      <option value="idle">停止 / 空闲</option>
+    </select>
+    <button id="btn-apply-source">切换输入</button>
+    <button id="btn-pause">暂停</button>
+
+    <div class="spacer"></div>
+
+    <button id="btn-fr" class="active">双语</button>
+    <button id="btn-meta">延迟</button>
+    <button id="btn-smaller" title="缩小字号">A-</button>
+    <button id="btn-larger" title="放大字号">A+</button>
+    <button id="btn-clear">清屏</button>
+    <button id="btn-fullscreen">全屏</button>
+  </div>
+
+  <div id="mini-status" title="点击展开控制栏">
+    <span id="mini-dot" class="dot"></span>
+    <span id="mini-text">设置</span>
+  </div>
+
+  <div id="empty-hint">
+    <h1>LiveTranslate · 法语 → 中文实时字幕</h1>
+    <p id="hint-detail">正在等待语音输入… 移动鼠标到顶部可切换 USB 音频设备或测试音频文件。</p>
+  </div>
+
+  <div id="stage">
+    <div id="subtitles"></div>
+  </div>
+
+  <div id="error-banner"></div>
+
+  <script>
+    const stage = document.getElementById("stage");
+    const subtitlesEl = document.getElementById("subtitles");
+    const emptyHint = document.getElementById("empty-hint");
+    const hintDetail = document.getElementById("hint-detail");
+    const toolbar = document.getElementById("toolbar");
+    const miniStatus = document.getElementById("mini-status");
+    const statusDot = document.getElementById("status-dot");
+    const statusText = document.getElementById("status-text");
+    const miniDot = document.getElementById("mini-dot");
+    const miniText = document.getElementById("mini-text");
+    const meterFill = document.getElementById("meter-fill");
+    const sourceSelect = document.getElementById("source-select");
+    const errorBanner = document.getElementById("error-banner");
+
+    const btnApplySource = document.getElementById("btn-apply-source");
+    const btnPause = document.getElementById("btn-pause");
+    const btnFr = document.getElementById("btn-fr");
+    const btnMeta = document.getElementById("btn-meta");
+    const btnSmaller = document.getElementById("btn-smaller");
+    const btnLarger = document.getElementById("btn-larger");
+    const btnClear = document.getElementById("btn-clear");
+    const btnFullscreen = document.getElementById("btn-fullscreen");
+
+    const domMap = new Map();
+    let currentState = { state: "starting", paused: false, source: "idle" };
+    let zhSize = parseInt(localStorage.getItem("lt_zh_size") || "48", 10);
+    let showFr = (localStorage.getItem("lt_show_fr") ?? "1") === "1";
+    let showMeta = (localStorage.getItem("lt_show_meta") ?? "0") === "1";
+    let hideTimer = null;
+
+    function applyPrefs() {
+      zhSize = Math.max(24, Math.min(96, zhSize));
+      const frSize = Math.max(16, Math.round(zhSize * 0.52));
+      document.documentElement.style.setProperty("--zh-size", zhSize + "px");
+      document.documentElement.style.setProperty("--fr-size", frSize + "px");
+      document.body.classList.toggle("hide-fr", !showFr);
+      document.body.classList.toggle("show-meta", showMeta);
+      btnFr.classList.toggle("active", showFr);
+      btnFr.textContent = showFr ? "双语" : "仅中文";
+      btnMeta.classList.toggle("active", showMeta);
+      localStorage.setItem("lt_zh_size", String(zhSize));
+      localStorage.setItem("lt_show_fr", showFr ? "1" : "0");
+      localStorage.setItem("lt_show_meta", showMeta ? "1" : "0");
+    }
+    applyPrefs();
+
+    function showToolbar(autoHide = true) {
+      toolbar.classList.remove("hidden");
+      clearTimeout(hideTimer);
+      if (autoHide) {
+        hideTimer = setTimeout(() => {
+          if (document.activeElement !== sourceSelect) {
+            toolbar.classList.add("hidden");
+          }
+        }, 5000);
+      }
+    }
+
+    document.addEventListener("mousemove", (e) => {
+      if (e.clientY < 90) showToolbar(true);
+    });
+    miniStatus.addEventListener("click", () => showToolbar(true));
+    toolbar.addEventListener("mouseenter", () => clearTimeout(hideTimer));
+    toolbar.addEventListener("mouseleave", () => showToolbar(true));
+
+    function scrollToBottom() {
+      stage.scrollTop = stage.scrollHeight;
+    }
+
+    function refreshLatestHighlight() {
+      const children = subtitlesEl.children;
+      for (let i = 0; i < children.length; i++) {
+        children[i].classList.toggle("latest", i === children.length - 1);
+        children[i].classList.toggle("old", i < children.length - 1);
+      }
+      emptyHint.classList.toggle("hidden", children.length > 0);
+    }
+
+    function upsertItem(item) {
+      let row = domMap.get(item.id);
+      if (!row) {
+        const el = document.createElement("div");
+        el.className = "entry latest";
+        const frEl = document.createElement("div");
+        frEl.className = "fr";
+        const zhEl = document.createElement("div");
+        zhEl.className = "zh";
+        const metaEl = document.createElement("div");
+        metaEl.className = "meta";
+        el.appendChild(frEl);
+        el.appendChild(zhEl);
+        el.appendChild(metaEl);
+        subtitlesEl.appendChild(el);
+        row = { el, frEl, zhEl, metaEl };
+        domMap.set(item.id, row);
+        // Keep DOM bounded
+        while (subtitlesEl.children.length > 80) {
+          subtitlesEl.removeChild(subtitlesEl.firstChild);
+        }
+      }
+      row.frEl.textContent = item.fr || "";
+      row.zhEl.textContent = item.zh || (item.done ? "" : "翻译中");
+      row.zhEl.classList.toggle("pending", !item.done);
+      const parts = [item.ts || ""];
+      if (item.audio_s) parts.push(`语音 ${item.audio_s}s`);
+      if (item.asr_ms) parts.push(`ASR ${Math.round(item.asr_ms)}ms`);
+      if (item.ttft_ms) parts.push(`首字 ${Math.round(item.ttft_ms)}ms`);
+      if (item.mt_ms) parts.push(`翻译 ${Math.round(item.mt_ms)}ms`);
+      row.metaEl.textContent = parts.filter(Boolean).join(" · ");
+      refreshLatestHighlight();
+      scrollToBottom();
+    }
+
+    function appendDelta(id, delta) {
+      const row = domMap.get(id);
+      if (!row) return;
+      if (row.zhEl.textContent === "翻译中") {
+        row.zhEl.textContent = "";
+      }
+      row.zhEl.textContent += delta;
+      row.zhEl.classList.add("pending");
+      scrollToBottom();
+    }
+
+    function updateStatus(st) {
+      currentState = st;
+      const stateLabels = {
+        starting: "模型加载中...",
+        idle: "空闲（未选择音频）",
+        listening: "正在监听",
+        paused: "已暂停",
+        error: "音频出错",
+      };
+      const label = stateLabels[st.state] || st.state;
+      statusDot.className = "dot " + (st.state || "");
+      miniDot.className = "dot " + (st.state || "");
+      statusText.textContent = label;
+      miniText.textContent = st.state === "listening" ? "监听中" : label;
+      btnPause.textContent = st.paused ? "继续" : "暂停";
+      btnPause.classList.toggle("active", !!st.paused);
+
+      if (st.error) {
+        errorBanner.textContent = "音频采集错误：" + st.error;
+        errorBanner.classList.add("show");
+      } else {
+        errorBanner.classList.remove("show");
+      }
+
+      if (st.state === "idle") {
+        hintDetail.textContent = "当前未开启音频输入。点击右上角或移动鼠标到顶部，选择 USB 音频设备或测试法语文件开始。";
+      } else if (st.state === "listening") {
+        hintDetail.textContent = "正在监听法语语音，检测到讲话后将自动显示法中双语字幕…";
+      }
+
+      if (st.source && [...sourceSelect.options].some((o) => o.value === st.source)) {
+        sourceSelect.value = st.source;
+      }
+    }
+
+    async function loadDevices() {
+      try {
+        const res = await fetch("/api/status");
+        const data = await res.json();
+        const prev = data.status?.source || sourceSelect.value;
+        sourceSelect.innerHTML = "";
+        const addOpt = (value, text) => {
+          const o = document.createElement("option");
+          o.value = value;
+          o.textContent = text;
+          sourceSelect.appendChild(o);
+        };
+        addOpt("idle", "停止 / 空闲");
+        for (const d of data.devices || []) {
+          addOpt("alsa:" + d.id, "🎤 " + d.label);
+        }
+        for (const f of data.samples || []) {
+          addOpt("file:" + f.path, "🎵 测试音频: " + f.label);
+        }
+        if ([...sourceSelect.options].some((o) => o.value === prev)) {
+          sourceSelect.value = prev;
+        }
+        if (data.status) updateStatus(data.status);
+      } catch (e) {
+        console.error("Failed to fetch status", e);
+      }
+    }
+
+    btnApplySource.addEventListener("click", async () => {
+      await fetch("/api/source", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ source: sourceSelect.value, loop_file: false }),
+      });
+    });
+
+    btnPause.addEventListener("click", async () => {
+      await fetch("/api/pause", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: !currentState.paused }),
+      });
+    });
+
+    btnFr.addEventListener("click", () => { showFr = !showFr; applyPrefs(); });
+    btnMeta.addEventListener("click", () => { showMeta = !showMeta; applyPrefs(); });
+    btnSmaller.addEventListener("click", () => { zhSize -= 4; applyPrefs(); });
+    btnLarger.addEventListener("click", () => { zhSize += 4; applyPrefs(); });
+    btnClear.addEventListener("click", async () => {
+      await fetch("/api/clear", { method: "POST" });
+    });
+    btnFullscreen.addEventListener("click", () => {
+      if (!document.fullscreenElement) {
+        document.documentElement.requestFullscreen?.();
+      } else {
+        document.exitFullscreen?.();
+      }
+    });
+
+    let retryMs = 1000;
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss" : "ws";
+      const ws = new WebSocket(`${proto}://${location.host}/ws`);
+
+      ws.onopen = () => {
+        retryMs = 1000;
+        loadDevices();
+      };
+
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === "init") {
+          subtitlesEl.innerHTML = "";
+          domMap.clear();
+          for (const item of msg.history || []) upsertItem(item);
+          if (msg.status) updateStatus(msg.status);
+          refreshLatestHighlight();
+        } else if (msg.type === "status") {
+          updateStatus(msg.status);
+        } else if (msg.type === "level") {
+          meterFill.style.width = Math.min(100, Math.round((msg.audio_level || 0) * 100)) + "%";
+        } else if (msg.type === "asr") {
+          upsertItem(msg.item);
+        } else if (msg.type === "mt_delta") {
+          appendDelta(msg.id, msg.delta);
+        } else if (msg.type === "mt_done") {
+          upsertItem(msg.item);
+        } else if (msg.type === "clear") {
+          subtitlesEl.innerHTML = "";
+          domMap.clear();
+          refreshLatestHighlight();
+        }
+      };
+
+      ws.onclose = () => {
+        statusDot.className = "dot error";
+        miniDot.className = "dot error";
+        statusText.textContent = "已断开，重连中...";
+        miniText.textContent = "重连中...";
+        setTimeout(connectWS, retryMs);
+        retryMs = Math.min(8000, retryMs * 1.5);
+      };
+    }
+
+    showToolbar(true);
+    connectWS();
+  </script>
+</body>
+</html>

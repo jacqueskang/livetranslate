@@ -1,0 +1,99 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+
+from .audio import list_alsa_capture_devices, list_sample_files
+from .config import Settings
+from .pipeline import LiveTranslatePipeline
+
+log = logging.getLogger("livetranslate.server")
+
+STATIC_DIR = Path(__file__).resolve().parent / "static"
+
+
+class SourceRequest(BaseModel):
+    source: str
+    loop_file: bool = False
+
+
+class PauseRequest(BaseModel):
+    paused: bool
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    cfg = settings or Settings()
+    pipeline = LiveTranslatePipeline(cfg)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        await pipeline.start()
+        try:
+            yield
+        finally:
+            await pipeline.stop()
+
+    app = FastAPI(title="LiveTranslate", lifespan=lifespan)
+    app.state.pipeline = pipeline
+    app.state.settings = cfg
+
+    @app.get("/")
+    async def index() -> FileResponse:
+        return FileResponse(STATIC_DIR / "index.html")
+
+    @app.get("/api/status")
+    async def api_status() -> dict[str, Any]:
+        devices = [asdict(d) for d in list_alsa_capture_devices()]
+        samples = list_sample_files(cfg.root)
+        return {
+            "status": pipeline.status_dict(),
+            "devices": devices,
+            "samples": samples,
+        }
+
+    @app.post("/api/source")
+    async def api_set_source(req: SourceRequest) -> dict[str, Any]:
+        await pipeline.set_source(req.source, loop_file=req.loop_file)
+        return {"ok": True, "status": pipeline.status_dict()}
+
+    @app.post("/api/pause")
+    async def api_set_pause(req: PauseRequest) -> dict[str, Any]:
+        await pipeline.set_paused(req.paused)
+        return {"ok": True, "status": pipeline.status_dict()}
+
+    @app.post("/api/clear")
+    async def api_clear() -> dict[str, Any]:
+        await pipeline.clear_history()
+        return {"ok": True}
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket) -> None:
+        await ws.accept()
+        queue = pipeline.subscribe()
+        try:
+            await ws.send_json({
+                "type": "init",
+                "history": pipeline.get_history(),
+                "status": pipeline.status_dict(),
+            })
+            while True:
+                event = await queue.get()
+                await ws.send_json(event)
+        except WebSocketDisconnect:
+            pass
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.debug("WebSocket closed with %s", exc)
+        finally:
+            pipeline.unsubscribe(queue)
+
+    return app

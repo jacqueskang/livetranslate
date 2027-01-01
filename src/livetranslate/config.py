@@ -1,0 +1,60 @@
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def detect_project_root() -> Path:
+    here = Path(__file__).resolve()
+    for parent in (here.parent.parent.parent, Path.cwd()):
+        if (parent / "models").exists():
+            return parent
+    return Path.cwd()
+
+
+@dataclass
+class Settings:
+    root: Path = field(default_factory=detect_project_root)
+    host: str = "0.0.0.0"
+    port: int = 8000
+
+    # Threads tuned for i3-8145UE (2C/4T): 2t ASR + 2t MT avoids HT contention
+    asr_threads: int = 2
+    mt_threads: int = 2
+
+    # Audio & Silero VAD tuning
+    sample_rate: int = 16000
+    vad_window_size: int = 512  # 32ms @ 16kHz
+    vad_threshold: float = 0.35
+    vad_min_silence_s: float = 0.45
+    vad_min_speech_s: float = 0.25
+    vad_max_speech_s: float = 5.5
+
+    # llama-server settings
+    llama_host: str = "127.0.0.1"
+    llama_port: int = 18080
+    llama_ctx_size: int = 1024
+    mt_temperature: float = 0.3
+    mt_max_tokens: int = 180
+
+    # Subtitle buffer & queue
+    max_history: int = 80
+    max_mt_queue: int = 4
+
+    # Initial audio source: "idle", "alsa:<device>", "file:<path>", or "auto"
+    initial_source: str = "auto"
+    loop_file: bool = False
+
+    @property
+    def parakeet_dir(self) -> Path:
+        return self.root / "models" / "parakeet-tdt-0.6b-v3-int8"
+
+    @property
+    def vad_model(self) -> Path:
+        return self.root / "models" / "silero_vad.onnx"
+
+    @property
+    def hymt_gguf(self) -> Path:
+        return self.root / "models" / "hy-mt1.5-1.8b-gguf" / "HY-MT1.5-1.8B-Q4_K_M.gguf"
+
+    @property
+    def llama_server_bin(self) -> Path:
+        return self.root / "bin" / "llama-cpp" / "llama-server"

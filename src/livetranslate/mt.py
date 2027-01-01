@@ -1,0 +1,132 @@
+from __future__ import annotations
+
+import asyncio
+import atexit
+import json
+import logging
+import subprocess
+import time
+from typing import AsyncIterator
+
+import httpx
+
+from .config import Settings
+
+log = logging.getLogger("livetranslate.mt")
+
+
+class HyMtTranslator:
+    """Managed llama-server wrapper for Tencent HY-MT1.5-1.8B Q4_K_M streaming translation."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self._proc: subprocess.Popen | None = None
+        self._client: httpx.AsyncClient | None = None
+        self._base_url = f"http://{settings.llama_host}:{settings.llama_port}"
+
+    async def start(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            return
+
+        if not self.settings.llama_server_bin.exists():
+            raise FileNotFoundError(f"llama-server binary not found: {self.settings.llama_server_bin}")
+        if not self.settings.hymt_gguf.exists():
+            raise FileNotFoundError(f"HY-MT GGUF model not found: {self.settings.hymt_gguf}")
+
+        cmd = [
+            str(self.settings.llama_server_bin),
+            "-m", str(self.settings.hymt_gguf),
+            "--host", self.settings.llama_host,
+            "--port", str(self.settings.llama_port),
+            "-t", str(self.settings.mt_threads),
+            "-tb", str(self.settings.mt_threads),
+            "-c", str(self.settings.llama_ctx_size),
+            "--no-warmup",
+            "--log-disable",
+        ]
+        log.info("Starting llama-server: %s", " ".join(cmd))
+        t0 = time.perf_counter()
+        self._proc = subprocess.Popen(
+            cmd,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        atexit.register(self._terminate_sync)
+
+        self._client = httpx.AsyncClient(base_url=self._base_url, timeout=httpx.Timeout(60.0, connect=5.0))
+
+        deadline = t0 + 60.0
+        while time.perf_counter() < deadline:
+            if self._proc.poll() is not None:
+                raise RuntimeError(f"llama-server exited early with code {self._proc.returncode}")
+            try:
+                resp = await self._client.get("/health", timeout=1.0)
+                if resp.status_code == 200:
+                    log.info("llama-server ready in %.2fs", time.perf_counter() - t0)
+                    # Warm up KV prefix cache once
+                    async for _ in self.translate_stream("Bonjour."):
+                        pass
+                    return
+            except Exception:
+                pass
+            await asyncio.sleep(0.2)
+        await self.stop()
+        raise TimeoutError("Timed out waiting for llama-server /health")
+
+    def _terminate_sync(self) -> None:
+        if self._proc is not None and self._proc.poll() is None:
+            self._proc.terminate()
+            try:
+                self._proc.wait(timeout=3.0)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+
+    async def stop(self) -> None:
+        if self._client is not None:
+            await self._client.aclose()
+            self._client = None
+        if self._proc is not None and self._proc.poll() is None:
+            log.info("Stopping llama-server (pid=%s)", self._proc.pid)
+            self._proc.terminate()
+            try:
+                await asyncio.to_thread(self._proc.wait, 5.0)
+            except subprocess.TimeoutExpired:
+                self._proc.kill()
+                await asyncio.to_thread(self._proc.wait, 2.0)
+        self._proc = None
+
+    async def translate_stream(self, text: str) -> AsyncIterator[str]:
+        """Yield incremental Simplified Chinese chunks from HY-MT1.5-1.8B."""
+        if self._client is None:
+            raise RuntimeError("HyMtTranslator is not started")
+
+        prompt = f"将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
+        payload = {
+            "messages": [{"role": "user", "content": prompt}],
+            "temperature": self.settings.mt_temperature,
+            "top_k": 20,
+            "top_p": 0.6,
+            "repeat_penalty": 1.05,
+            "max_tokens": self.settings.mt_max_tokens,
+            "stream": True,
+            "cache_prompt": True,
+        }
+
+        async with self._client.stream("POST", "/v1/chat/completions", json=payload) as resp:
+            resp.raise_for_status()
+            async for line in resp.aiter_lines():
+                if not line or not line.startswith("data: "):
+                    continue
+                body = line[6:]
+                if body == "[DONE]":
+                    break
+                try:
+                    data = json.loads(body)
+                except json.JSONDecodeError:
+                    continue
+                choices = data.get("choices")
+                if not choices:
+                    continue
+                delta = choices[0].get("delta", {}).get("content")
+                if delta:
+                    yield delta

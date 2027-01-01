@@ -1,0 +1,282 @@
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from datetime import datetime
+from typing import Any
+
+import numpy as np
+
+from .asr import AsrSegment, VadAsrEngine
+from .audio import list_alsa_capture_devices, stream_audio_chunks
+from .config import Settings
+from .mt import HyMtTranslator
+
+log = logging.getLogger("livetranslate.pipeline")
+
+
+@dataclass
+class SubtitleItem:
+    id: int
+    ts: str
+    fr: str
+    zh: str = ""
+    audio_s: float = 0.0
+    asr_ms: float = 0.0
+    ttft_ms: float = 0.0
+    mt_ms: float = 0.0
+    done: bool = False
+
+
+class LiveTranslatePipeline:
+    """Orchestrates Audio -> VAD+ASR -> Streaming HY-MT -> WebSocket subscribers."""
+
+    def __init__(self, settings: Settings) -> None:
+        self.settings = settings
+        self.asr: VadAsrEngine | None = None
+        self.mt = HyMtTranslator(settings)
+        self._asr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
+
+        self._history: deque[SubtitleItem] = deque(maxlen=settings.max_history)
+        self._items_by_id: dict[int, SubtitleItem] = {}
+        self._next_id = 1
+
+        self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        self._mt_queue: asyncio.Queue[SubtitleItem] = asyncio.Queue(maxsize=settings.max_mt_queue)
+
+        self._audio_task: asyncio.Task[None] | None = None
+        self._mt_task: asyncio.Task[None] | None = None
+
+        self.source: str = "idle"
+        self.state: str = "starting"  # starting | idle | listening | paused | error
+        self.error: str | None = None
+        self.paused: bool = False
+        self.audio_level: float = 0.0
+        self.loop_file: bool = settings.loop_file
+
+    async def start(self) -> None:
+        log.info("Initializing ASR and MT engines...")
+        self.state = "starting"
+        # Load Parakeet + Silero VAD in dedicated ASR thread while starting llama-server in parallel
+        loop = asyncio.get_running_loop()
+        asr_future = loop.run_in_executor(self._asr_executor, VadAsrEngine, self.settings)
+        mt_future = self.mt.start()
+        self.asr, _ = await asyncio.gather(asr_future, mt_future)
+
+        self._mt_task = asyncio.create_task(self._mt_worker(), name="mt-worker")
+        self.state = "idle"
+
+        initial = self.settings.initial_source
+        if initial == "auto":
+            devices = list_alsa_capture_devices()
+            if devices:
+                await self.set_source(f"alsa:{devices[0].id}")
+            else:
+                log.info("No ALSA capture devices found; starting in idle mode.")
+                await self._broadcast_status()
+        elif initial and initial != "idle":
+            await self.set_source(initial, loop_file=self.settings.loop_file)
+        else:
+            await self._broadcast_status()
+
+    async def stop(self) -> None:
+        await self._stop_audio_task()
+        if self._mt_task is not None:
+            self._mt_task.cancel()
+            try:
+                await self._mt_task
+            except asyncio.CancelledError:
+                pass
+            self._mt_task = None
+        await self.mt.stop()
+        self._asr_executor.shutdown(wait=False)
+
+    def status_dict(self) -> dict[str, Any]:
+        return {
+            "state": self.state,
+            "source": self.source,
+            "paused": self.paused,
+            "error": self.error,
+            "audio_level": round(self.audio_level, 3),
+            "mt_queue": self._mt_queue.qsize(),
+        }
+
+    def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        self._subscribers.add(q)
+        return q
+
+    def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
+        self._subscribers.discard(q)
+
+    def get_history(self) -> list[dict[str, Any]]:
+        return [asdict(item) for item in self._history]
+
+    async def _broadcast(self, event: dict[str, Any]) -> None:
+        dead: list[asyncio.Queue[dict[str, Any]]] = []
+        for q in list(self._subscribers):
+            try:
+                q.put_nowait(event)
+            except asyncio.QueueFull:
+                dead.append(q)
+        for q in dead:
+            self._subscribers.discard(q)
+
+    async def _broadcast_status(self) -> None:
+        await self._broadcast({"type": "status", "status": self.status_dict()})
+
+    async def clear_history(self) -> None:
+        self._history.clear()
+        self._items_by_id.clear()
+        await self._broadcast({"type": "clear"})
+
+    async def set_paused(self, paused: bool) -> None:
+        self.paused = paused
+        if self.source != "idle" and self.state in ("listening", "paused"):
+            self.state = "paused" if paused else "listening"
+        await self._broadcast_status()
+
+    async def _stop_audio_task(self) -> None:
+        if self._audio_task is not None:
+            self._audio_task.cancel()
+            try:
+                await self._audio_task
+            except asyncio.CancelledError:
+                pass
+            self._audio_task = None
+
+    async def set_source(self, source: str, loop_file: bool = False) -> None:
+        await self._stop_audio_task()
+        self.error = None
+        self.audio_level = 0.0
+        self.loop_file = loop_file
+
+        if not source or source == "idle":
+            self.source = "idle"
+            self.state = "idle"
+            await self._broadcast_status()
+            return
+
+        if self.asr is not None:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._asr_executor, self.asr.reset)
+
+        self.source = source
+        self.state = "paused" if self.paused else "listening"
+        await self._broadcast_status()
+        self._audio_task = asyncio.create_task(
+            self._audio_worker(source, loop_file),
+            name=f"audio-worker:{source}",
+        )
+
+    async def _emit_asr_segments(self, segments: list[AsrSegment]) -> None:
+        for seg in segments:
+            item = SubtitleItem(
+                id=self._next_id,
+                ts=datetime.now().strftime("%H:%M:%S"),
+                fr=seg.text,
+                audio_s=round(seg.audio_duration_s, 2),
+                asr_ms=round(seg.infer_ms, 0),
+            )
+            self._next_id += 1
+            self._history.append(item)
+            self._items_by_id[item.id] = item
+            # Trim old dict references
+            if len(self._items_by_id) > self.settings.max_history * 2:
+                valid = {it.id for it in self._history}
+                self._items_by_id = {k: v for k, v in self._items_by_id.items() if k in valid}
+
+            log.info("[ASR #%d | %.2fs -> %.0fms] %s", item.id, item.audio_s, item.asr_ms, item.fr)
+            await self._broadcast({"type": "asr", "item": asdict(item)})
+
+            # Enqueue for MT; drop oldest pending if queue is saturated to stay real-time
+            if self._mt_queue.full():
+                try:
+                    dropped = self._mt_queue.get_nowait()
+                    dropped.zh = "（语速过快，已跳过）"
+                    dropped.done = True
+                    await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
+                    self._mt_queue.task_done()
+                except asyncio.QueueEmpty:
+                    pass
+            await self._mt_queue.put(item)
+
+    async def _audio_worker(self, source: str, loop_file: bool) -> None:
+        assert self.asr is not None
+        last_level_push = 0.0
+        try:
+            async for chunk in stream_audio_chunks(
+                source,
+                sample_rate=self.settings.sample_rate,
+                window_size=self.settings.vad_window_size,
+                loop_file=loop_file,
+            ):
+                if self.paused:
+                    continue
+                rms = float(np.sqrt(np.mean(chunk * chunk)))
+                self.audio_level = min(1.0, rms * 6.0)
+                now = time.monotonic()
+                if now - last_level_push >= 0.25:
+                    last_level_push = now
+                    await self._broadcast({"type": "level", "audio_level": round(self.audio_level, 3)})
+
+                loop = asyncio.get_running_loop()
+                segments = await loop.run_in_executor(self._asr_executor, self.asr.accept_chunk, chunk)
+                if segments:
+                    await self._emit_asr_segments(segments)
+
+            # Stream finished naturally (e.g. non-looping test file) -> flush tail
+            loop = asyncio.get_running_loop()
+            tail_segments = await loop.run_in_executor(self._asr_executor, self.asr.flush)
+            if tail_segments:
+                await self._emit_asr_segments(tail_segments)
+
+            self.audio_level = 0.0
+            self.state = "idle"
+            self.source = "idle"
+            await self._broadcast_status()
+            log.info("Audio stream ended cleanly.")
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:
+            log.exception("Audio worker failed for %s", source)
+            self.audio_level = 0.0
+            self.state = "error"
+            self.error = str(exc)
+            await self._broadcast_status()
+
+    async def _mt_worker(self) -> None:
+        while True:
+            item = await self._mt_queue.get()
+            t0 = time.perf_counter()
+            ttft_ms = 0.0
+            parts: list[str] = []
+            try:
+                async for delta in self.mt.translate_stream(item.fr):
+                    if not parts:
+                        ttft_ms = (time.perf_counter() - t0) * 1000.0
+                    parts.append(delta)
+                    item.zh = "".join(parts)
+                    await self._broadcast({"type": "mt_delta", "id": item.id, "delta": delta})
+                item.zh = "".join(parts).strip()
+                item.ttft_ms = round(ttft_ms, 0)
+                item.mt_ms = round((time.perf_counter() - t0) * 1000.0, 0)
+                item.done = True
+                log.info(
+                    "[MT  #%d | TTFT=%.0fms, total=%.0fms] %s",
+                    item.id, item.ttft_ms, item.mt_ms, item.zh,
+                )
+                await self._broadcast({"type": "mt_done", "item": asdict(item)})
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                log.exception("MT failed for #%d", item.id)
+                item.zh = f"（翻译失败：{exc}）"
+                item.done = True
+                await self._broadcast({"type": "mt_done", "item": asdict(item)})
+            finally:
+                self._mt_queue.task_done()
