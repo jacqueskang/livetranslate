@@ -13,26 +13,27 @@ from .server import create_app
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    defaults = Settings()
     p = argparse.ArgumentParser(
         prog="livetranslate",
         description="Local real-time multilingual smart Chinese subtitle server.",
     )
-    p.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
-    p.add_argument("--port", type=int, default=8000, help="HTTP/WebSocket port (default: 8000)")
+    p.add_argument("--host", default=defaults.host, help=f"Bind host (default: {defaults.host})")
+    p.add_argument("--port", type=int, default=defaults.port, help=f"HTTP/WebSocket port (default: {defaults.port})")
     p.add_argument(
         "--source",
-        default="auto",
+        default=defaults.initial_source,
         help="Initial audio source: auto | idle | alsa:<dev> | file:<path>",
     )
     p.add_argument("--file", default=None, help="Shortcut for --source file:<path>")
     p.add_argument("--loop", action="store_true", help="Loop file playback continuously")
-    p.add_argument("--asr-threads", type=int, default=2, help="Threads for Parakeet/SenseVoice ASR (default: 2)")
-    p.add_argument("--mt-threads", type=int, default=2, help="Decode threads for llama-server MT (default: 2)")
+    p.add_argument("--asr-threads", type=int, default=defaults.asr_threads, help=f"Threads for Parakeet/SenseVoice ASR (default: {defaults.asr_threads})")
+    p.add_argument("--mt-threads", type=int, default=defaults.mt_threads, help=f"Decode threads for llama-server MT (default: {defaults.mt_threads})")
     p.add_argument("--mt-model", type=Path, default=None, help="Optional custom GGUF translation model path")
-    p.add_argument("--vad-threshold", type=float, default=0.35, help="Silero VAD threshold (default: 0.35)")
-    p.add_argument("--min-silence", type=float, default=0.35, help="Min silence to split utterance (default: 0.35s)")
-    p.add_argument("--max-speech", type=float, default=6.2, help="Max utterance length before forced split (default: 6.2s)")
-    p.add_argument("--llama-port", type=int, default=18080, help="Internal llama-server port (default: 18080)")
+    p.add_argument("--vad-threshold", type=float, default=defaults.vad_threshold, help=f"VAD threshold (default: {defaults.vad_threshold})")
+    p.add_argument("--min-silence", type=float, default=defaults.vad_min_silence_s, help=f"Min silence to split utterance (default: {defaults.vad_min_silence_s}s)")
+    p.add_argument("--max-speech", type=float, default=defaults.vad_max_speech_s, help=f"Max utterance length before forced split (default: {defaults.vad_max_speech_s}s)")
+    p.add_argument("--llama-port", type=int, default=defaults.llama_port, help=f"Internal llama-server port (default: {defaults.llama_port})")
     p.add_argument("--list-devices", action="store_true", help="List ALSA capture devices and local test samples, then exit")
     return p.parse_args(argv)
 

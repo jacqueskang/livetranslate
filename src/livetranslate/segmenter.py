@@ -22,8 +22,9 @@ _ABBREV_RE = re.compile(
     re.IGNORECASE,
 )
 
-# Sentence terminator followed by whitespace (or end-of-string)
-_SENT_END_RE = re.compile(r"([.?!…]+)(?=\s+|$)")
+# Real sentence terminator (single '.' or '?' or '!', NOT '...' / '…' which ASR uses for cut-off clauses)
+_SENT_END_RE = re.compile(r"((?<!\.)\.(?!\.)|[?!]+)(?=\s+|$)")
+_TRAILING_ELLIPSIS_RE = re.compile(r"(?:\.\.\.+|…+)\s*$")
 _WORD_NORM_RE = re.compile(r"[^\w']+", re.UNICODE)
 _SUBTOKEN_RE = re.compile(r"[\w']+", re.UNICODE)
 
@@ -132,6 +133,9 @@ def split_complete_sentences(text: str) -> tuple[list[str], str]:
         start = end
 
     remainder = s[start:].strip()
+    if remainder:
+        # Strip ASR cut-off ellipsis ('...') so the clause joins cleanly with the next chunk
+        remainder = _TRAILING_ELLIPSIS_RE.sub("", remainder).strip()
     return complete, remainder
 
 

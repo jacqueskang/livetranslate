@@ -74,6 +74,7 @@ class VadAsrEngine:
         self._lid_checked_once: bool = False
         self._segments_since_lid: int = 0
         self._last_seg_mono: float = 0.0
+        self._last_speech_mono: float = 0.0
         self._speech_chunks: int = 0
         self._speech_rms_ema: float = 0.0
         self._low_energy_streak: int = 0
@@ -204,7 +205,9 @@ class VadAsrEngine:
 
     @property
     def is_speech_active(self) -> bool:
-        return self._speech_chunks > 0
+        return self._speech_chunks > 0 or (
+            self._last_speech_mono > 0.0 and (time.monotonic() - self._last_speech_mono) < 1.5
+        )
 
     def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
         if self._lid is None:
@@ -311,6 +314,7 @@ class VadAsrEngine:
         """Feed one exact VAD frame (256 for TEN-VAD, 512 for Silero)."""
         self._vad.accept_waveform(frame)
         if self._vad.is_speech_detected():
+            self._last_speech_mono = time.monotonic()
             self._speech_chunks += 1
             self._active_chunks.append(frame)
             if len(self._active_chunks) > self._max_speech_chunks + 16:
