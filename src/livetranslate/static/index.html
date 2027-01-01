@@ -485,8 +485,19 @@
       for (let i = rows.length - 1; i >= 0; i--) {
         const row = rows[i];
         const h = row.height || 160;
-        const ageS = Math.max(0, (now - row.speechTs) / 1000.0);
-        const idealMidY = bottomEdgeY - ageS * pxPerSec;
+        const rawAgeS = Math.max(0, (now - row.speechTs) / 1000.0);
+        // Never let an in-progress translation drift past screen center before Chinese finishes;
+        // once done, resume smooth real-time upward drift from its completion height so every
+        // sentence gets a full readable window (~centerAgeS seconds) across the upper half.
+        let effAgeS;
+        if (!row.done) {
+          effAgeS = Math.min(rawAgeS, centerAgeS * 0.95);
+        } else if (row.doneAt != null && row.doneEffAgeS != null) {
+          effAgeS = row.doneEffAgeS + Math.max(0, (now - row.doneAt) / 1000.0);
+        } else {
+          effAgeS = rawAgeS;
+        }
+        const idealMidY = bottomEdgeY - effAgeS * pxPerSec;
         const idealTop = idealMidY - h * 0.5;
         let tTop = (i === rows.length - 1)
           ? Math.min(idealTop, bottomLimit - h)
@@ -512,8 +523,8 @@
           applyRowTransform(row);
         }
         // Remove finished cards once they have cleanly scrolled completely off the top
-        const ageS = (now - row.speechTs) / 1000.0;
-        if (row.done && (row.renderTop + h < -90) && ageS > centerAgeS * 2.1) {
+        const postDoneS = row.doneAt != null ? (now - row.doneAt) / 1000.0 : 0;
+        if (row.done && (row.renderTop + h < -90) && postDoneS > 3.0) {
           toRemove.push(row);
         }
       }
@@ -663,19 +674,19 @@
 
     function updateAgeFade() {
       const now = performance.now();
-      const holdMs = Math.max(4500, avgLatencyS * 1150);  // 100% bright through center of screen
-      const fadeMs = Math.max(5500, avgLatencyS * 1100);  // Smoothly fade 1.0 -> 0.25 as it rises to top
+      const holdMs = 2500;   // Stay 100% bright for 2.5s after Chinese finishes
+      const fadeMs = 7000;   // Smoothly fade 1.0 -> 0.25 over the next 7s as it rises off top
       const MIN_OPACITY = 0.25;
       for (const row of domMap.values()) {
         let nextOp;
-        if (!row.done) {
+        if (!row.done || row.doneAt == null) {
           nextOp = "1";
         } else {
-          const age = now - row.speechTs;
-          if (age <= holdMs) {
+          const postDone = now - row.doneAt;
+          if (postDone <= holdMs) {
             nextOp = "1";
           } else {
-            const ratio = Math.min(1, (age - holdMs) / fadeMs);
+            const ratio = Math.min(1, (postDone - holdMs) / fadeMs);
             nextOp = (1 - ratio * (1 - MIN_OPACITY)).toFixed(2);
           }
         }
@@ -719,6 +730,8 @@
           id: item.id,
           el, srcRow, langBadge, srcEl, zhEl, metaEl,
           done: false,
+          doneAt: null,
+          doneEffAgeS: null,
           speechTs: now - estimatedAgeMs,
           height: 160,
           renderTop: null,
@@ -765,6 +778,11 @@
 
       if (item.done && !row.done) {
         row.done = true;
+        const doneNow = performance.now();
+        const centerAgeS = Math.max(4.5, Math.min(9.0, avgLatencyS));
+        const rawAgeS = Math.max(0, (doneNow - row.speechTs) / 1000.0);
+        row.doneAt = isInitHistory ? (doneNow - 3000) : doneNow;
+        row.doneEffAgeS = isInitHistory ? rawAgeS : Math.min(rawAgeS, centerAgeS * 1.02);
         // Gently adapt center-of-screen reference latency from real completed translations
         if (!isInitHistory && !row.latencyCounted && !item.skipped && item.mt_ms > 0) {
           row.latencyCounted = true;
@@ -775,6 +793,8 @@
         }
       } else if (!item.done) {
         row.done = false;
+        row.doneAt = null;
+        row.doneEffAgeS = null;
       }
 
       const parts = [item.ts || ""];
