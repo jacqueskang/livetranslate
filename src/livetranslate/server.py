@@ -98,6 +98,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await pipeline.clear_history()
         return {"ok": True}
 
+    @app.post("/api/sleep")
+    async def api_sleep() -> dict[str, Any]:
+        await pipeline.request_sleep()
+        return {"ok": True, "status": pipeline.status_dict()}
+
     @app.post("/api/wake")
     async def api_wake() -> dict[str, Any]:
         await pipeline.wake()

@@ -25,11 +25,18 @@ wait_for_server() {
   return 0
 }
 
-get_idle_seconds() {
-  local json val
-  json="$(curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null || true)"
-  val="$(echo "$json" | grep -oE '"idle_seconds":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+get_health_json() {
+  curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null || true
+}
+
+parse_idle_seconds() {
+  local val
+  val="$(echo "$1" | grep -oE '"idle_seconds":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
   echo "${val:-0}"
+}
+
+is_sleep_requested() {
+  echo "$1" | grep -q '"sleep_requested":true'
 }
 
 has_remote_session() {
@@ -75,12 +82,14 @@ wake_display() {
 }
 
 suspend_system() {
+  local reason="${1:-idle}"
   enable_usb_touch_wakeup
-  echo "[kiosk-watcher] No speech for >=${SUSPEND_IDLE_S}s -> suspending system (S3 deep)"
+  echo "[kiosk-watcher] Suspending system (S3 deep, reason=${reason})..."
   systemctl suspend || true
 
   # Wait briefly after S3 resume for USB/ALSA devices to settle
   sleep 3
+  enable_usb_touch_wakeup
   local now_s
   now_s="$(date +%s)"
   WAKE_GRACE_UNTIL=$(( now_s + IDLE_SLEEP_S ))
@@ -111,10 +120,19 @@ stop_kiosk() {
 
 trap 'stop_kiosk; exit 0' TERM INT EXIT
 
+enable_usb_touch_wakeup
 echo "[kiosk-watcher] Watching DRM connectors (display off: ${IDLE_SLEEP_S}s, S3 suspend: ${SUSPEND_IDLE_S}s)..."
 while true; do
-  IDLE_NOW="$(get_idle_seconds)"
+  HEALTH_JSON="$(get_health_json)"
+  IDLE_NOW="$(parse_idle_seconds "$HEALTH_JSON")"
   NOW_S="$(date +%s)"
+
+  # Immediate manual sleep triggered from touchscreen UI button
+  if is_sleep_requested "$HEALTH_JSON"; then
+    suspend_system "manual"
+    sleep 2
+    continue
+  fi
 
   if [ -n "$XINIT_PID" ] && kill -0 "$XINIT_PID" 2>/dev/null; then
     # Kiosk is running: handle voice-based auto DPMS sleep/wake
@@ -159,7 +177,7 @@ while true; do
         SSH_SKIP_LOGGED=1
       fi
     else
-      suspend_system
+      suspend_system "idle>=${SUSPEND_IDLE_S}s"
     fi
   else
     SSH_SKIP_LOGGED=0

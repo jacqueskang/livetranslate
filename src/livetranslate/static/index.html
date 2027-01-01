@@ -103,6 +103,7 @@
     }
     select:hover, button:hover { background: rgba(255, 255, 255, 0.18); }
     button.active { border-color: var(--accent); color: var(--accent); }
+    button.danger { background: rgba(239, 68, 68, 0.32); border-color: #f87171; color: #fee2e2; }
     select { max-width: 340px; }
     option { background: #111827; color: #f3f4f6; }
 
@@ -350,6 +351,7 @@
     <span id="size-label" style="font-size:14px;color:#cbd5e1;min-width:44px;text-align:center;">120px</span>
     <button id="btn-larger" title="放大字号">A+</button>
     <button id="btn-clear">清屏</button>
+    <button id="btn-sleep" title="让主机立即进入深度休眠（点屏幕或按电源键唤醒）">休眠</button>
     <button id="btn-fullscreen">全屏</button>
   </div>
 
@@ -403,6 +405,7 @@
     const btnLarger = document.getElementById("btn-larger");
     const sizeLabel = document.getElementById("size-label");
     const btnClear = document.getElementById("btn-clear");
+    const btnSleep = document.getElementById("btn-sleep");
     const btnFullscreen = document.getElementById("btn-fullscreen");
 
     const domMap = new Map();
@@ -848,7 +851,7 @@
       if (st.state === "waiting_device") {
         hintDetail.textContent = "即插即用模式已就绪：插上 USB 声卡或麦克风后自动识别语种并显示中文字幕。";
       } else if (st.state === "idle") {
-        hintDetail.textContent = "当前未开启音频输入。移动鼠标到顶部可切换自动检测 USB 设备或测试音频。";
+        hintDetail.textContent = "当前未开启音频输入。点击右上角可切换自动检测麦克风。";
       } else if (st.state === "listening") {
         hintDetail.textContent = "正在监听语音… 自动识别法语、英语和中文，实时显示中文字幕。";
       }
@@ -875,9 +878,6 @@
         addOpt("idle", "停止 / 空闲");
         for (const d of data.devices || []) {
           addOpt("alsa:" + d.id, "🎤 " + d.label);
-        }
-        for (const f of data.samples || []) {
-          addOpt("file:" + f.path, "🎵 测试音频: " + f.label);
         }
         if ([...sourceSelect.options].some((o) => o.value === prev)) {
           sourceSelect.value = prev;
@@ -911,6 +911,28 @@
     btnLarger.addEventListener("click", () => savePrefs({ zh_size: zhSize + 10 }));
     btnClear.addEventListener("click", async () => {
       await fetch("/api/clear", { method: "POST" });
+    });
+
+    let sleepConfirmTimer = null;
+    btnSleep.addEventListener("click", async () => {
+      if (!btnSleep.classList.contains("danger")) {
+        btnSleep.classList.add("danger");
+        btnSleep.textContent = "确认休眠？";
+        clearTimeout(sleepConfirmTimer);
+        sleepConfirmTimer = setTimeout(() => {
+          btnSleep.classList.remove("danger");
+          btnSleep.textContent = "休眠";
+        }, 4000);
+        return;
+      }
+      clearTimeout(sleepConfirmTimer);
+      btnSleep.classList.remove("danger");
+      btnSleep.textContent = "正在休眠…";
+      try {
+        await fetch("/api/sleep", { method: "POST" });
+      } finally {
+        setTimeout(() => { btnSleep.textContent = "休眠"; }, 5000);
+      }
     });
     btnFullscreen.addEventListener("click", () => {
       if (!document.fullscreenElement) {

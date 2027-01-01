@@ -65,6 +65,7 @@ class LiveTranslatePipeline:
         self.state: str = "starting"  # starting | idle | waiting_device | listening | paused | error
         self.error: str | None = None
         self.paused: bool = False
+        self.sleep_requested: bool = False
         self.audio_level: float = 0.0
         self.current_lang: str = ""
         self.current_lang_label: str = ""
@@ -161,6 +162,7 @@ class LiveTranslatePipeline:
             "source": self.source,
             "auto_mode": self.auto_mode,
             "paused": self.paused,
+            "sleep_requested": self.sleep_requested,
             "error": self.error,
             "audio_level": round(self.audio_level, 3),
             "mt_queue": len(self._mt_pending),
@@ -201,8 +203,15 @@ class LiveTranslatePipeline:
         self._last_mt_ctx = None
         await self._broadcast({"type": "clear"})
 
+    async def request_sleep(self) -> None:
+        """Signal kiosk-watcher to immediately suspend the machine (S3 deep)."""
+        self.sleep_requested = True
+        log.info("Manual sleep requested via UI -> awaiting kiosk-watcher S3 suspend")
+        await self._broadcast_status()
+
     async def wake(self) -> None:
         """Reset idle timer and re-open ALSA capture cleanly after system resume from S3 suspend."""
+        self.sleep_requested = False
         self._last_activity_mono = time.monotonic()
         self._cancel_pending_frag()
         self._last_mt_ctx = None
