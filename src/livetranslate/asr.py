@@ -62,8 +62,8 @@ class VadAsrEngine:
         self._low_energy_streak: int = 0
         self._active_chunks: list[np.ndarray] = []
         self._overlap_chunks: int = max(1, int(0.35 * settings.sample_rate / settings.vad_window_size))
-        self._preview_min_chunks: int = max(1, int(2.2 * settings.sample_rate / settings.vad_window_size))
-        self._preview_interval_chunks: int = max(1, int(2.2 * settings.sample_rate / settings.vad_window_size))
+        self._preview_min_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
+        self._preview_interval_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
         self._last_preview_at_chunks: int = 0
         self._soft_max_chunks: int = max(
             1, int(settings.vad_soft_max_speech_s * settings.sample_rate / settings.vad_window_size)
@@ -258,26 +258,19 @@ class VadAsrEngine:
         return out
 
     def _decode_preview(self) -> AsrPreview | None:
-        if not self._active_chunks:
+        # Only run live preview for direct Chinese (MT is idle so preview is virtually free);
+        # for French/English, avoid re-running Parakeet mid-utterance so Qwen3.5-2B gets full CPU.
+        if not self._active_chunks or self._last_lang != "zh" or self._sense_voice is None:
             return None
         samples = np.concatenate(self._active_chunks)
-        lang = self._last_lang
-        if lang == "zh" and self._sense_voice is not None:
-            stream = self._sense_voice.create_stream()
-            stream.accept_waveform(self.settings.sample_rate, samples)
-            self._sense_voice.decode_stream(stream)
-            text = stream.result.text.strip()
-            sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
-            if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
-                return None
-            return AsrPreview(text=text, lang="zh", lang_label=format_lang_label("zh"), is_zh=True)
-        stream = self._parakeet.create_stream()
+        stream = self._sense_voice.create_stream()
         stream.accept_waveform(self.settings.sample_rate, samples)
-        self._parakeet.decode_stream(stream)
+        self._sense_voice.decode_stream(stream)
         text = stream.result.text.strip()
-        if not text:
+        sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
+        if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
             return None
-        return AsrPreview(text=text, lang=lang, lang_label=format_lang_label(lang), is_zh=False)
+        return AsrPreview(text=text, lang="zh", lang_label=format_lang_label("zh"), is_zh=True)
 
     def accept_chunk(
         self, chunk: np.ndarray, allow_preview: bool = False

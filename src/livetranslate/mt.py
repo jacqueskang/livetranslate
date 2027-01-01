@@ -46,7 +46,7 @@ class HyMtTranslator:
                 "--host", self.settings.llama_host,
                 "--port", str(self.settings.llama_port),
                 "-t", str(self.settings.mt_threads),
-                "-tb", str(self.settings.mt_threads),
+                "-tb", str(self.settings.mt_batch_threads),
                 "-c", str(self.settings.llama_ctx_size),
                 "--reasoning-budget", "0",
                 "--no-warmup",

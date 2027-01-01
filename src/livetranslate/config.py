@@ -16,9 +16,10 @@ class Settings:
     host: str = "0.0.0.0"
     port: int = 8000
 
-    # Threads tuned for i3-8145UE (2C/4T): 2t ASR + 2t MT avoids HT contention
-    asr_threads: int = 2
-    mt_threads: int = 2
+    # Threads tuned for i3-8145UE (2C/4T): prioritize MT (bottleneck) while 1t ASR stays ~4x real-time
+    asr_threads: int = 1
+    mt_threads: int = 3
+    mt_batch_threads: int = 4
 
     # Audio & Silero VAD tuning
     sample_rate: int = 16000
