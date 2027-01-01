@@ -148,17 +148,13 @@
     .entry {
       padding: 2px 4px 2px 18px;
       border-left: 10px solid transparent;
-      transition: opacity 0.35s ease, border-color 0.35s ease;
+      transition: opacity 1s linear, border-color 0.4s ease;
     }
 
-    .entry.old {
-      opacity: 0.78;
-    }
     .entry.old .zh { color: var(--zh-old); }
     .entry.old .src-text { color: var(--src-old); }
 
     .entry.latest {
-      opacity: 1;
       border-left-color: var(--accent);
     }
 
@@ -479,7 +475,29 @@
       scrollToBottom();
     }
 
-    function upsertItem(item) {
+    function updateAgeFade() {
+      const now = performance.now();
+      const HOLD_MS = 8000;   // Stay 100% bright for 8s after translation finishes
+      const FADE_MS = 37000;  // Smoothly fade from 1.0 -> 0.35 over the next 37s (until 45s)
+      const MIN_OPACITY = 0.35;
+      for (const row of domMap.values()) {
+        if (!row.done || row.completedAt == null) {
+          row.el.style.opacity = "1";
+          continue;
+        }
+        const age = now - row.completedAt;
+        if (age <= HOLD_MS) {
+          row.el.style.opacity = "1";
+        } else {
+          const ratio = Math.min(1, (age - HOLD_MS) / FADE_MS);
+          const op = 1 - ratio * (1 - MIN_OPACITY);
+          row.el.style.opacity = op.toFixed(3);
+        }
+      }
+    }
+    setInterval(updateAgeFade, 1000);
+
+    function upsertItem(item, isInitHistory = false) {
       let row = domMap.get(item.id);
       if (!row) {
         const el = document.createElement("div");
@@ -502,7 +520,7 @@
         el.appendChild(zhEl);
         el.appendChild(metaEl);
         subtitlesEl.appendChild(el);
-        row = { el, srcRow, langBadge, srcEl, zhEl, metaEl };
+        row = { el, srcRow, langBadge, srcEl, zhEl, metaEl, done: false, completedAt: null };
         domMap.set(item.id, row);
         while (subtitlesEl.children.length > 80) {
           const oldest = subtitlesEl.firstChild;
@@ -528,6 +546,14 @@
       row.zhEl.classList.toggle("skipped", Boolean(item.skipped));
       row.zhEl.classList.toggle("pending", hasZh && !item.done);
 
+      if (item.done && !row.done) {
+        row.done = true;
+        row.completedAt = isInitHistory ? (performance.now() - 25000) : performance.now();
+      } else if (!item.done) {
+        row.done = false;
+        row.completedAt = null;
+      }
+
       const parts = [item.ts || ""];
       if (langLabel) parts.push(langLabel);
       if (item.audio_s) parts.push(`语音 ${item.audio_s}s`);
@@ -538,6 +564,7 @@
       row.metaEl.textContent = parts.filter(Boolean).join(" · ");
 
       refreshLatestHighlight();
+      updateAgeFade();
       scrollToBottom();
     }
 
@@ -669,9 +696,10 @@
           subtitlesEl.innerHTML = "";
           domMap.clear();
           if (msg.prefs) applyPrefs(msg.prefs);
-          for (const item of msg.history || []) upsertItem(item);
+          for (const item of msg.history || []) upsertItem(item, true);
           if (msg.status) updateStatus(msg.status);
           refreshLatestHighlight();
+          updateAgeFade();
         } else if (msg.type === "prefs") {
           applyPrefs(msg.prefs);
         } else if (msg.type === "status") {
