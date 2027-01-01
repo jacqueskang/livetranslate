@@ -14,8 +14,8 @@
       --panel-bg: rgba(18, 20, 26, 0.92);
       --border: rgba(255, 255, 255, 0.14);
       --accent: #38bdf8;
-      --zh-size: 168px;
-      --src-size: 56px;
+      --zh-size: 120px;
+      --src-size: 40px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -205,6 +205,14 @@
       text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
     }
 
+    .zh.waiting {
+      font-size: 36px;
+      line-height: 1.2;
+      color: rgba(255, 255, 255, 0.32);
+      font-weight: 400;
+      text-shadow: none;
+    }
+
     .zh.pending::after {
       content: " ▍";
       color: var(--accent);
@@ -280,6 +288,7 @@
     <button id="btn-src" class="active">显示原文</button>
     <button id="btn-meta">延迟</button>
     <button id="btn-smaller" title="缩小字号">A-</button>
+    <span id="size-label" style="font-size:14px;color:#cbd5e1;min-width:44px;text-align:center;">120px</span>
     <button id="btn-larger" title="放大字号">A+</button>
     <button id="btn-clear">清屏</button>
     <button id="btn-fullscreen">全屏</button>
@@ -322,19 +331,25 @@
     const btnMeta = document.getElementById("btn-meta");
     const btnSmaller = document.getElementById("btn-smaller");
     const btnLarger = document.getElementById("btn-larger");
+    const sizeLabel = document.getElementById("size-label");
     const btnClear = document.getElementById("btn-clear");
     const btnFullscreen = document.getElementById("btn-fullscreen");
 
     const domMap = new Map();
     let currentState = { state: "starting", paused: false, source: "idle", current_lang_label: "" };
-    let zhSize = parseInt(localStorage.getItem("lt_zh_size_v4") || "168", 10);
-    let showSrc = (localStorage.getItem("lt_show_src") ?? "1") === "1";
-    let showMeta = (localStorage.getItem("lt_show_meta") ?? "0") === "1";
+    let zhSize = 120;
+    let showSrc = true;
+    let showMeta = false;
     let hideTimer = null;
 
-    function applyPrefs() {
+    function applyPrefs(prefs) {
+      if (prefs) {
+        if (typeof prefs.zh_size === "number") zhSize = prefs.zh_size;
+        if (typeof prefs.show_src === "boolean") showSrc = prefs.show_src;
+        if (typeof prefs.show_meta === "boolean") showMeta = prefs.show_meta;
+      }
       zhSize = Math.max(48, Math.min(240, zhSize));
-      const srcSize = Math.max(24, Math.round(zhSize * 0.33));
+      const srcSize = Math.max(22, Math.round(zhSize * 0.34));
       document.documentElement.style.setProperty("--zh-size", zhSize + "px");
       document.documentElement.style.setProperty("--src-size", srcSize + "px");
       document.body.classList.toggle("hide-src", !showSrc);
@@ -342,9 +357,21 @@
       btnSrc.classList.toggle("active", showSrc);
       btnSrc.textContent = showSrc ? "显示原文" : "仅中文";
       btnMeta.classList.toggle("active", showMeta);
-      localStorage.setItem("lt_zh_size_v4", String(zhSize));
-      localStorage.setItem("lt_show_src", showSrc ? "1" : "0");
-      localStorage.setItem("lt_show_meta", showMeta ? "1" : "0");
+      sizeLabel.textContent = zhSize + "px";
+      scrollToBottom();
+    }
+
+    async function savePrefs(patch) {
+      applyPrefs(patch);
+      try {
+        await fetch("/api/prefs", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(patch),
+        });
+      } catch (e) {
+        console.error("Failed to save prefs", e);
+      }
     }
     applyPrefs();
 
@@ -418,8 +445,10 @@
       row.srcEl.textContent = item.src || "";
       row.srcRow.style.display = (langLabel || item.src) ? "flex" : "none";
 
-      row.zhEl.textContent = item.zh || (item.done ? "" : "翻译中");
-      row.zhEl.classList.toggle("pending", !item.done);
+      const hasZh = Boolean(item.zh);
+      row.zhEl.textContent = hasZh ? item.zh : (item.done ? "" : "…");
+      row.zhEl.classList.toggle("waiting", !hasZh && !item.done);
+      row.zhEl.classList.toggle("pending", hasZh && !item.done);
 
       const parts = [item.ts || ""];
       if (langLabel) parts.push(langLabel);
@@ -437,8 +466,9 @@
     function appendDelta(id, delta) {
       const row = domMap.get(id);
       if (!row) return;
-      if (row.zhEl.textContent === "翻译中") {
+      if (row.zhEl.classList.contains("waiting")) {
         row.zhEl.textContent = "";
+        row.zhEl.classList.remove("waiting");
       }
       row.zhEl.textContent += delta;
       row.zhEl.classList.add("pending");
@@ -530,10 +560,10 @@
       });
     });
 
-    btnSrc.addEventListener("click", () => { showSrc = !showSrc; applyPrefs(); });
-    btnMeta.addEventListener("click", () => { showMeta = !showMeta; applyPrefs(); });
-    btnSmaller.addEventListener("click", () => { zhSize -= 12; applyPrefs(); });
-    btnLarger.addEventListener("click", () => { zhSize += 12; applyPrefs(); });
+    btnSrc.addEventListener("click", () => savePrefs({ show_src: !showSrc }));
+    btnMeta.addEventListener("click", () => savePrefs({ show_meta: !showMeta }));
+    btnSmaller.addEventListener("click", () => savePrefs({ zh_size: zhSize - 10 }));
+    btnLarger.addEventListener("click", () => savePrefs({ zh_size: zhSize + 10 }));
     btnClear.addEventListener("click", async () => {
       await fetch("/api/clear", { method: "POST" });
     });
@@ -560,9 +590,12 @@
         if (msg.type === "init") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
+          if (msg.prefs) applyPrefs(msg.prefs);
           for (const item of msg.history || []) upsertItem(item);
           if (msg.status) updateStatus(msg.status);
           refreshLatestHighlight();
+        } else if (msg.type === "prefs") {
+          applyPrefs(msg.prefs);
         } else if (msg.type === "status") {
           updateStatus(msg.status);
         } else if (msg.type === "level") {

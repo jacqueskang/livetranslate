@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import time
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -65,6 +67,48 @@ class LiveTranslatePipeline:
         self.current_lang_label: str = ""
         self.loop_file: bool = settings.loop_file
         self._last_activity_mono: float = time.monotonic()
+        self._prefs_path: Path = settings.root / "data" / "ui_prefs.json"
+        self.prefs: dict[str, Any] = self._load_prefs()
+
+    def _load_prefs(self) -> dict[str, Any]:
+        defaults: dict[str, Any] = {"zh_size": 120, "show_src": True, "show_meta": False}
+        try:
+            if self._prefs_path.exists():
+                saved = json.loads(self._prefs_path.read_text(encoding="utf-8"))
+                if isinstance(saved, dict):
+                    if isinstance(saved.get("zh_size"), (int, float)):
+                        defaults["zh_size"] = max(48, min(240, int(saved["zh_size"])))
+                    if isinstance(saved.get("show_src"), bool):
+                        defaults["show_src"] = saved["show_src"]
+                    if isinstance(saved.get("show_meta"), bool):
+                        defaults["show_meta"] = saved["show_meta"]
+        except Exception as exc:
+            log.warning("Failed to load UI prefs from %s: %s", self._prefs_path, exc)
+        return defaults
+
+    def _save_prefs(self) -> None:
+        try:
+            self._prefs_path.parent.mkdir(parents=True, exist_ok=True)
+            self._prefs_path.write_text(json.dumps(self.prefs, indent=2), encoding="utf-8")
+        except Exception as exc:
+            log.warning("Failed to save UI prefs to %s: %s", self._prefs_path, exc)
+
+    async def update_prefs(
+        self,
+        zh_size: int | None = None,
+        show_src: bool | None = None,
+        show_meta: bool | None = None,
+    ) -> dict[str, Any]:
+        self._last_activity_mono = time.monotonic()
+        if zh_size is not None:
+            self.prefs["zh_size"] = max(48, min(240, int(zh_size)))
+        if show_src is not None:
+            self.prefs["show_src"] = bool(show_src)
+        if show_meta is not None:
+            self.prefs["show_meta"] = bool(show_meta)
+        self._save_prefs()
+        await self._broadcast({"type": "prefs", "prefs": dict(self.prefs)})
+        return dict(self.prefs)
 
     async def start(self) -> None:
         log.info("Initializing ASR and MT engines...")

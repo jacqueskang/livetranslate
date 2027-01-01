@@ -29,6 +29,12 @@ class PauseRequest(BaseModel):
     paused: bool
 
 
+class PrefsRequest(BaseModel):
+    zh_size: int | None = None
+    show_src: bool | None = None
+    show_meta: bool | None = None
+
+
 def create_app(settings: Settings | None = None) -> FastAPI:
     cfg = settings or Settings()
     pipeline = LiveTranslatePipeline(cfg)
@@ -55,9 +61,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         samples = list_sample_files(cfg.root)
         return {
             "status": pipeline.status_dict(),
+            "prefs": dict(pipeline.prefs),
             "devices": devices,
             "samples": samples,
         }
+
+    @app.post("/api/prefs")
+    async def api_set_prefs(req: PrefsRequest) -> dict[str, Any]:
+        prefs = await pipeline.update_prefs(
+            zh_size=req.zh_size,
+            show_src=req.show_src,
+            show_meta=req.show_meta,
+        )
+        return {"ok": True, "prefs": prefs}
 
     @app.post("/api/source")
     async def api_set_source(req: SourceRequest) -> dict[str, Any]:
@@ -83,6 +99,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "type": "init",
                 "history": pipeline.get_history(),
                 "status": pipeline.status_dict(),
+                "prefs": dict(pipeline.prefs),
             })
             while True:
                 event = await queue.get()
