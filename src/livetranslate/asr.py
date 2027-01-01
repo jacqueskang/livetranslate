@@ -181,10 +181,10 @@ class VadAsrEngine:
             return self._last_lang, 0.0
 
         now = time.monotonic()
-        gap_s = now - self._last_seg_mono if self._last_seg_mono > 0 else 999.0
+        silence_gap_s = max(0.0, (now - self._last_seg_mono) - dur_s) if self._last_seg_mono > 0 else 999.0
         need_lid = (
             not self._lid_checked_once
-            or gap_s >= 5.0
+            or silence_gap_s >= 5.0
             or self._segments_since_lid >= 4
         )
         self._last_seg_mono = now
