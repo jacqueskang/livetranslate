@@ -122,8 +122,8 @@ class HyMtTranslator:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 
-        # Keep prompt ultra-lean (~18 prefix tokens) so TTFT stays ~2s under continuous 2-core TV load
-        prompt = f"将以下口语自然意译为简体中文字幕，只输出译文：\n\n{text}"
+        # Keep prompt ultra-lean (~20 prefix tokens) and ask for concise TV subtitle phrasing
+        prompt = f"将以下口语意译为简洁精炼的简体中文字幕，只输出中文：\n\n{text}"
         payload = {
             "messages": [{"role": "user", "content": prompt}],
             "temperature": self.settings.mt_temperature,

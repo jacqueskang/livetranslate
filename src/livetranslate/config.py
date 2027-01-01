@@ -35,13 +35,14 @@ class Settings:
     llama_port: int = 18080
     llama_ctx_size: int = 512
     mt_temperature: float = 0.2
-    mt_max_tokens: int = 180
+    mt_max_tokens: int = 220
     mt_model_path: Path | None = None
 
-    # Subtitle buffer & latest-first queue
+    # Subtitle buffer & latest-first coalescing queue
     max_history: int = 24
-    max_mt_queue: int = 2
+    max_mt_queue: int = 3
     mt_max_age_s: float = 10.0
+    mt_coalesce_max_chars: int = 210
 
     # Initial audio source: "idle", "alsa:<device>", "file:<path>", or "auto"
     initial_source: str = "auto"

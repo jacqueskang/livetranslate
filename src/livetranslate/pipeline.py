@@ -17,7 +17,7 @@ from .asr import AsrSegment, VadAsrEngine
 from .audio import list_alsa_capture_devices, pick_preferred_alsa_device, stream_audio_chunks
 from .config import Settings
 from .mt import HyMtTranslator
-from .segmenter import SentenceAssembler
+from .segmenter import SentenceAssembler, dedup_join
 
 log = logging.getLogger("livetranslate.pipeline")
 
@@ -52,7 +52,8 @@ class LiveTranslatePipeline:
         self._next_id = 1
 
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
-        self._mt_queue: asyncio.Queue[tuple[SubtitleItem, float]] = asyncio.Queue(maxsize=settings.max_mt_queue)
+        self._mt_pending: deque[tuple[SubtitleItem, float]] = deque()
+        self._mt_event = asyncio.Event()
 
         self._audio_task: asyncio.Task[None] | None = None
         self._mt_task: asyncio.Task[None] | None = None
@@ -162,7 +163,7 @@ class LiveTranslatePipeline:
             "paused": self.paused,
             "error": self.error,
             "audio_level": round(self.audio_level, 3),
-            "mt_queue": self._mt_queue.qsize(),
+            "mt_queue": len(self._mt_pending),
             "current_lang": self.current_lang,
             "current_lang_label": self.current_lang_label,
             "idle_seconds": round(max(0.0, time.monotonic() - self._last_activity_mono), 1),
@@ -432,18 +433,15 @@ class LiveTranslatePipeline:
             return
 
         # Latest-first queue: if full, drop the oldest pending item so newest speech is prioritized
-        if self._mt_queue.full():
-            try:
-                dropped, _ = self._mt_queue.get_nowait()
-                dropped.zh = "（已略过）"
-                dropped.skipped = True
-                dropped.done = True
-                log.info("[MT  #%d] Skipped (queue full, prioritizing latest)", dropped.id)
-                await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
-                self._mt_queue.task_done()
-            except asyncio.QueueEmpty:
-                pass
-        await self._mt_queue.put((item, time.monotonic()))
+        while len(self._mt_pending) >= self.settings.max_mt_queue:
+            dropped, _ = self._mt_pending.popleft()
+            dropped.zh = "（已略过）"
+            dropped.skipped = True
+            dropped.done = True
+            log.info("[MT  #%d] Skipped (queue full, prioritizing latest)", dropped.id)
+            await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
+        self._mt_pending.append((item, time.monotonic()))
+        self._mt_event.set()
 
     async def _audio_worker(self, source: str, loop_file: bool) -> None:
         assert self.asr is not None
@@ -465,7 +463,7 @@ class LiveTranslatePipeline:
                     await self._broadcast({"type": "level", "audio_level": round(self.audio_level, 3)})
 
                 loop = asyncio.get_running_loop()
-                allow_preview = self._mt_queue.qsize() <= 1
+                allow_preview = len(self._mt_pending) <= 1
                 segments, preview = await loop.run_in_executor(
                     self._asr_executor, self.asr.accept_chunk, chunk, allow_preview
                 )
@@ -518,7 +516,11 @@ class LiveTranslatePipeline:
 
     async def _mt_worker(self) -> None:
         while True:
-            item, enqueued_mono = await self._mt_queue.get()
+            while not self._mt_pending:
+                self._mt_event.clear()
+                await self._mt_event.wait()
+
+            item, enqueued_mono = self._mt_pending.popleft()
             age_s = time.monotonic() - enqueued_mono
             if age_s > self.settings.mt_max_age_s:
                 item.zh = "（已略过）"
@@ -526,19 +528,39 @@ class LiveTranslatePipeline:
                 item.done = True
                 log.info("[MT  #%d] Skipped stale utterance (age=%.1fs > %.1fs)", item.id, age_s, self.settings.mt_max_age_s)
                 await self._broadcast({"type": "mt_done", "item": asdict(item)})
-                self._mt_queue.task_done()
                 continue
+
+            # Smart queue coalescing: merge consecutive short queued sentences (<= mt_coalesce_max_chars)
+            # into a single llama-server call to save ~1.3s fixed per-call overhead under fast speech.
+            merged_ids: list[int] = []
+            while self._mt_pending:
+                nxt_item, nxt_mono = self._mt_pending[0]
+                if (time.monotonic() - nxt_mono) > self.settings.mt_max_age_s:
+                    break
+                candidate = dedup_join(item.src, nxt_item.src)
+                if len(candidate) > self.settings.mt_coalesce_max_chars:
+                    break
+                self._mt_pending.popleft()
+                item.src = candidate
+                item.audio_s = round(item.audio_s + nxt_item.audio_s, 2)
+                item.asr_ms = round(item.asr_ms + nxt_item.asr_ms, 0)
+                enqueued_mono = nxt_mono
+                merged_ids.append(nxt_item.id)
+                try:
+                    self._history.remove(nxt_item)
+                except ValueError:
+                    pass
+                await self._broadcast({"type": "remove", "id": nxt_item.id})
+
+            if merged_ids:
+                log.info("[MT  #%d] Coalesced queued %s -> (%dc) %s", item.id, merged_ids, len(item.src), item.src)
+                await self._broadcast({"type": "asr", "item": asdict(item)})
 
             t0 = time.perf_counter()
             ttft_ms = 0.0
             parts: list[str] = []
-            ctx: tuple[str, str] | None = None
-            if self._last_mt_ctx is not None:
-                ctx_lang, ctx_src, ctx_zh, ctx_ts = self._last_mt_ctx
-                if ctx_lang == item.lang and (time.monotonic() - ctx_ts) <= 18.0:
-                    ctx = (ctx_src, ctx_zh)
             try:
-                async for delta in self.mt.translate_stream(item.src, context=ctx):
+                async for delta in self.mt.translate_stream(item.src):
                     if not parts:
                         ttft_ms = (time.perf_counter() - t0) * 1000.0
                     parts.append(delta)
@@ -548,8 +570,6 @@ class LiveTranslatePipeline:
                 item.ttft_ms = round(ttft_ms, 0)
                 item.mt_ms = round((time.perf_counter() - t0) * 1000.0, 0)
                 item.done = True
-                if item.zh:
-                    self._last_mt_ctx = (item.lang, item.src, item.zh, time.monotonic())
                 log.info(
                     "[MT  #%d | TTFT=%.0fms, total=%.0fms] %s",
                     item.id, item.ttft_ms, item.mt_ms, item.zh,
@@ -562,5 +582,3 @@ class LiveTranslatePipeline:
                 item.zh = f"（翻译失败：{exc}）"
                 item.done = True
                 await self._broadcast({"type": "mt_done", "item": asdict(item)})
-            finally:
-                self._mt_queue.task_done()

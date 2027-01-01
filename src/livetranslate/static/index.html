@@ -971,6 +971,13 @@
           appendDelta(msg.id, msg.delta);
         } else if (msg.type === "mt_done") {
           upsertItem(msg.item);
+        } else if (msg.type === "remove") {
+          const row = domMap.get(msg.id);
+          if (row) {
+            domMap.delete(msg.id);
+            row.el.remove();
+            refreshLatestHighlight();
+          }
         } else if (msg.type === "clear") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
