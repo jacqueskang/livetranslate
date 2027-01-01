@@ -54,6 +54,9 @@ class VadAsrEngine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._last_lang: str = "fr"
+        self._lid_checked_once: bool = False
+        self._segments_since_lid: int = 0
+        self._last_seg_mono: float = 0.0
         self._speech_chunks: int = 0
         self._speech_rms_ema: float = 0.0
         self._low_energy_streak: int = 0
@@ -159,6 +162,8 @@ class VadAsrEngine:
             self._vad.pop()
         self._vad.reset()
         self._reset_speech_tracking()
+        self._lid_checked_once = False
+        self._segments_since_lid = 0
 
     @property
     def speech_duration_s(self) -> float:
@@ -174,11 +179,26 @@ class VadAsrEngine:
         # Short interjections (<0.9s) can mislead LID; stick with previous confident language
         if dur_s < 0.9:
             return self._last_lang, 0.0
+
+        now = time.monotonic()
+        gap_s = now - self._last_seg_mono if self._last_seg_mono > 0 else 999.0
+        need_lid = (
+            not self._lid_checked_once
+            or gap_s >= 5.0
+            or self._segments_since_lid >= 4
+        )
+        self._last_seg_mono = now
+        if not need_lid:
+            self._segments_since_lid += 1
+            return self._last_lang, 0.0
+
         t0 = time.perf_counter()
         stream = self._lid.create_stream()
         stream.accept_waveform(self.settings.sample_rate, samples)
         lang = (self._lid.compute(stream) or "").strip().lower()
         lid_ms = (time.perf_counter() - t0) * 1000.0
+        self._lid_checked_once = True
+        self._segments_since_lid = 0
         # Restrict strictly to French / English / Chinese to avoid noisy TV misdetections
         if lang not in ALLOWED_LANGS:
             return self._last_lang, lid_ms

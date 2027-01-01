@@ -236,10 +236,11 @@
 
     #live-preview {
       display: none;
+      flex-shrink: 0;
       margin-top: 18px;
       padding: 6px 4px 6px 18px;
       border-left: 6px dashed rgba(56, 189, 248, 0.55);
-      opacity: 0.78;
+      opacity: 0.84;
     }
     #live-preview.show { display: block; }
     #live-preview .preview-head {
@@ -437,6 +438,9 @@
 
     function scrollToBottom() {
       stage.scrollTop = stage.scrollHeight;
+      requestAnimationFrame(() => {
+        stage.scrollTop = stage.scrollHeight;
+      });
     }
 
     function refreshLatestHighlight() {

@@ -384,7 +384,7 @@ class LiveTranslatePipeline:
                     await self._broadcast({"type": "level", "audio_level": round(self.audio_level, 3)})
 
                 loop = asyncio.get_running_loop()
-                allow_preview = self._mt_queue.qsize() == 0
+                allow_preview = self._mt_queue.qsize() <= 1
                 segments, preview = await loop.run_in_executor(
                     self._asr_executor, self.asr.accept_chunk, chunk, allow_preview
                 )
