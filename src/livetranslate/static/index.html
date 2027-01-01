@@ -127,19 +127,19 @@
     }
     #mini-status:hover { color: #fff; background: rgba(255, 255, 255, 0.18); }
 
-    /* Main scrolling subtitle area */
+    /* Main scrolling subtitle area (top-anchored for jump-free monotonic upward camera) */
     #stage {
       height: 100vh;
       width: 100%;
       overflow: hidden;
-      padding: 12px 1.2vw 2.5vh 1.2vw;
-      display: flex;
-      flex-direction: column;
-      justify-content: flex-end;
+      padding: 0 1.2vw;
+      position: relative;
     }
 
     #flow {
       width: 100%;
+      padding-top: 96vh;
+      padding-bottom: 3vh;
       display: flex;
       flex-direction: column;
       will-change: transform;
@@ -387,65 +387,75 @@
     let autoScroll = true;
     let hideTimer = null;
 
-    // Continuous smooth upward drift state (pure GPU translate3d, zero layout thrash)
-    let driftPx = 0;         // >0: drifted upward above baseline; <0: smoothly easing new text up from bottom
-    let lastFlowH = 0;
+    // Smooth 60 FPS monotonic upward camera (top-anchored #flow -> mathematically impossible to jump down)
+    let cameraY = 0;
+    let targetY = 0;
     let lastFrameTs = performance.now();
-    const DRIFT_SPEED_PX_S = 24;   // Calm, readable continuous upward drift (~1 line per 4-5s)
-    const CATCHUP_SPEED_PX_S = 420; // Smooth glide-in speed for newly arriving lines
+    const DRIFT_SPEED_PX_S = 22;   // Calm, readable continuous upward drift
 
-    function applyFlowTransform() {
-      flowEl.style.transform = `translate3d(0, ${(-driftPx).toFixed(1)}px, 0)`;
+    function applyCamera() {
+      flowEl.style.transform = `translate3d(0, ${(-cameraY).toFixed(2)}px, 0)`;
     }
 
-    function onContentHeightChanged() {
-      const newH = flowEl.offsetHeight;
-      const delta = newH - lastFlowH;
-      lastFlowH = newH;
-      if (!autoScroll) {
-        driftPx = 0;
-        applyFlowTransform();
+    let prevBottomY = 0;
+
+    function syncCameraTarget(snap = false) {
+      const viewH = stage.clientHeight;
+      const contentBottomY = flowEl.offsetHeight;
+      const minY = Math.max(0, contentBottomY - viewH);
+      if (snap || !autoScroll) {
+        targetY = minY;
+        cameraY = minY;
+        prevBottomY = contentBottomY;
+        applyCamera();
         return;
       }
-      if (delta > 0) {
-        // Keep existing text visually anchored in place so new content glides smoothly upward
-        if (driftPx > stage.clientHeight + 40) {
-          // Screen had already drifted empty during long silence -> glide fresh line in cleanly from bottom
-          driftPx = -Math.min(delta, 240);
-        } else {
-          driftPx -= delta;
-        }
-        applyFlowTransform();
-      } else if (newH === 0) {
-        driftPx = 0;
-        applyFlowTransform();
+      // If all previous text had already drifted completely off the top (pure black screen),
+      // glide the fresh line smoothly in from the bottom edge.
+      if (prevBottomY > 0 && cameraY >= prevBottomY && contentBottomY > prevBottomY) {
+        targetY = minY;
+        cameraY = Math.max(0, minY - 120);
+        prevBottomY = contentBottomY;
+        applyCamera();
+        return;
+      }
+      prevBottomY = contentBottomY;
+      // Monotonic: new content can only advance targetY forward (upward), never backward
+      if (minY > targetY) {
+        targetY = minY;
       }
     }
 
-    // 20 FPS lightweight ticker (<1% CPU on UHD 620, zero impact on ASR/MT)
-    setInterval(() => {
-      const now = performance.now();
-      const dt = Math.min(0.2, (now - lastFrameTs) / 1000);
+    function animationLoop(now) {
+      const dt = Math.min(0.05, Math.max(0, (now - lastFrameTs) / 1000));
       lastFrameTs = now;
-      if (!autoScroll || (subtitlesEl.children.length === 0 && !livePreviewEl.classList.contains("show"))) {
-        if (driftPx !== 0) {
-          driftPx = 0;
-          applyFlowTransform();
+
+      const hasContent = subtitlesEl.children.length > 0 || livePreviewEl.classList.contains("show");
+      if (autoScroll && hasContent) {
+        const viewH = stage.clientHeight;
+        const contentBottomY = flowEl.offsetHeight;
+        const minY = Math.max(0, contentBottomY - viewH);
+        const maxDriftY = contentBottomY + 60; // Let finished lines drift cleanly off top on long silence
+
+        if (minY > targetY) {
+          targetY = minY;
+        } else if (targetY < maxDriftY) {
+          targetY = Math.min(maxDriftY, targetY + DRIFT_SPEED_PX_S * dt);
         }
-        return;
+
+        // Exponential damping: silky catch-up on line wraps, ultra-smooth steady drift
+        const diff = targetY - cameraY;
+        if (diff > 0.15) {
+          cameraY += diff * (1 - Math.exp(-7.5 * dt));
+          applyCamera();
+        } else if (diff > 0) {
+          cameraY = targetY;
+          applyCamera();
+        }
       }
-      const maxDrift = stage.clientHeight + 120;
-      if (driftPx < 0) {
-        // Ease new incoming text smoothly up to baseline (0)
-        const step = Math.max(CATCHUP_SPEED_PX_S * dt, (-driftPx) * 6 * dt);
-        driftPx = Math.min(0, driftPx + step);
-        applyFlowTransform();
-      } else if (driftPx < maxDrift) {
-        // Gentle continuous upward drift over time
-        driftPx = Math.min(maxDrift, driftPx + DRIFT_SPEED_PX_S * dt);
-        applyFlowTransform();
-      }
-    }, 50);
+      requestAnimationFrame(animationLoop);
+    }
+    requestAnimationFrame(animationLoop);
 
     function applyPrefs(prefs) {
       if (prefs) {
@@ -466,11 +476,7 @@
       btnScroll.textContent = autoScroll ? "连续滚动" : "静态滚动";
       btnMeta.classList.toggle("active", showMeta);
       sizeLabel.textContent = zhSize + "px";
-      if (!autoScroll) {
-        driftPx = 0;
-        applyFlowTransform();
-      }
-      lastFlowH = flowEl.offsetHeight;
+      syncCameraTarget(!autoScroll);
     }
 
     async function savePrefs(patch) {
@@ -513,7 +519,7 @@
     toolbar.addEventListener("mouseleave", () => showToolbar(true));
 
     function scrollToBottom() {
-      onContentHeightChanged();
+      syncCameraTarget(false);
     }
 
     function refreshLatestHighlight() {
@@ -601,10 +607,16 @@
         domMap.set(item.id, row);
         while (subtitlesEl.children.length > 80) {
           const oldest = subtitlesEl.firstChild;
-          if (oldest && oldest.dataset && oldest.dataset.id) {
+          if (!oldest) break;
+          const removedH = oldest.offsetHeight + 24;
+          if (oldest.dataset && oldest.dataset.id) {
             domMap.delete(Number(oldest.dataset.id));
           }
           subtitlesEl.removeChild(oldest);
+          // Compensate camera by removed top height so visible lines don't shift by a single pixel
+          cameraY = Math.max(0, cameraY - removedH);
+          targetY = Math.max(0, targetY - removedH);
+          applyCamera();
         }
       }
 
@@ -617,8 +629,9 @@
       row.srcEl.textContent = item.src || "";
       row.srcRow.style.display = (langLabel || item.src) ? "flex" : "none";
 
-      const hasZh = Boolean(item.zh);
-      row.zhEl.textContent = hasZh ? item.zh : (item.done ? "" : "…");
+      const cleanZh = (item.zh || "").replace(/\r?\n+/g, " ").trim();
+      const hasZh = Boolean(cleanZh);
+      row.zhEl.textContent = hasZh ? cleanZh : (item.done ? "" : "…");
       row.zhEl.classList.toggle("waiting", !hasZh && !item.done);
       row.zhEl.classList.toggle("skipped", Boolean(item.skipped));
       row.zhEl.classList.toggle("pending", hasZh && !item.done);
@@ -648,11 +661,13 @@
     function appendDelta(id, delta) {
       const row = domMap.get(id);
       if (!row) return;
+      const cleanDelta = String(delta || "").replace(/\r?\n+/g, " ");
+      if (!cleanDelta) return;
       if (row.zhEl.classList.contains("waiting")) {
         row.zhEl.textContent = "";
         row.zhEl.classList.remove("waiting");
       }
-      row.zhEl.textContent += delta;
+      row.zhEl.textContent += cleanDelta;
       row.zhEl.classList.add("pending");
       scrollToBottom();
     }
@@ -773,14 +788,12 @@
         if (msg.type === "init") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
-          driftPx = 0;
-          lastFlowH = 0;
-          applyFlowTransform();
+          cameraY = 0;
+          targetY = 0;
+          applyCamera();
           if (msg.prefs) applyPrefs(msg.prefs);
           for (const item of msg.history || []) upsertItem(item, true);
-          driftPx = 0;
-          lastFlowH = flowEl.offsetHeight;
-          applyFlowTransform();
+          syncCameraTarget(true);
           if (msg.status) updateStatus(msg.status);
           refreshLatestHighlight();
           updateAgeFade();
@@ -801,9 +814,9 @@
         } else if (msg.type === "clear") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
-          driftPx = 0;
-          lastFlowH = 0;
-          applyFlowTransform();
+          cameraY = 0;
+          targetY = 0;
+          applyCamera();
           updatePreview(null);
           refreshLatestHighlight();
         }
