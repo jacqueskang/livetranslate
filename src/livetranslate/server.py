@@ -98,6 +98,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await pipeline.clear_history()
         return {"ok": True}
 
+    @app.post("/api/wake")
+    async def api_wake() -> dict[str, Any]:
+        await pipeline.wake()
+        return {"ok": True, "status": pipeline.status_dict()}
+
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket) -> None:
         await ws.accept()

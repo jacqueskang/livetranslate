@@ -221,6 +221,19 @@ class LiveTranslatePipeline:
         self._last_mt_ctx = None
         await self._broadcast({"type": "clear"})
 
+    async def wake(self) -> None:
+        """Reset idle timer and re-open ALSA capture cleanly after system resume from S3 suspend."""
+        self._last_activity_mono = time.monotonic()
+        self._cancel_pending_frag()
+        self._last_mt_ctx = None
+        log.info("System resume wake received -> resetting idle timer and refreshing audio stream")
+        if self.auto_mode:
+            await self.set_source("auto")
+        elif self.source.startswith("alsa:"):
+            await self._start_audio_stream(self.source, loop_file=False)
+        else:
+            await self._broadcast_status()
+
     async def set_paused(self, paused: bool) -> None:
         self._last_activity_mono = time.monotonic()
         self.paused = paused
