@@ -47,8 +47,14 @@ class VadAsrEngine:
         self.settings = settings
         self._last_lang: str = "fr"
         self._speech_chunks: int = 0
+        self._speech_rms_ema: float = 0.0
+        self._low_energy_streak: int = 0
+        self._soft_max_chunks: int = max(
+            1, int(settings.vad_soft_max_speech_s * settings.sample_rate / settings.vad_window_size)
+        )
         self._max_speech_chunks: int = max(
-            1, int(settings.vad_max_speech_s * settings.sample_rate / settings.vad_window_size)
+            self._soft_max_chunks + 1,
+            int(settings.vad_max_speech_s * settings.sample_rate / settings.vad_window_size),
         )
         t0 = time.perf_counter()
 
@@ -128,11 +134,16 @@ class VadAsrEngine:
         cfg.num_threads = 1
         return cfg
 
+    def _reset_speech_tracking(self) -> None:
+        self._speech_chunks = 0
+        self._speech_rms_ema = 0.0
+        self._low_energy_streak = 0
+
     def reset(self) -> None:
         while not self._vad.empty():
             self._vad.pop()
         self._vad.reset()
-        self._speech_chunks = 0
+        self._reset_speech_tracking()
 
     @property
     def speech_duration_s(self) -> float:
@@ -212,26 +223,39 @@ class VadAsrEngine:
         self._vad.accept_waveform(chunk)
         if self._vad.is_speech_detected():
             self._speech_chunks += 1
+            rms = float(np.sqrt(np.mean(chunk * chunk)))
+            if self._speech_rms_ema == 0.0:
+                self._speech_rms_ema = rms
+            elif rms >= self._speech_rms_ema * 0.45:
+                self._speech_rms_ema = 0.90 * self._speech_rms_ema + 0.10 * rms
+            if self._speech_rms_ema > 0.0 and rms < self._speech_rms_ema * 0.38:
+                self._low_energy_streak += 1
+            else:
+                self._low_energy_streak = 0
         else:
-            self._speech_chunks = 0
+            self._reset_speech_tracking()
 
         out = self._drain_vad()
         if out:
-            self._speech_chunks = 0
+            self._reset_speech_tracking()
             return out
 
-        # Enforce a TRUE hard max segment duration: sherpa-onnx's max_speech_duration
-        # only raises its internal threshold and can hoard 30-90s on continuous TV news.
-        if self._speech_chunks >= self._max_speech_chunks:
+        # Smart breath-valley split between 3.8s and 6.2s: cut at a brief 64ms energy dip
+        # instead of chopping mid-word at a fixed hard boundary.
+        should_soft_split = (
+            self._speech_chunks >= self._soft_max_chunks and self._low_energy_streak >= 2
+        )
+        should_hard_split = self._speech_chunks >= self._max_speech_chunks
+        if should_soft_split or should_hard_split:
             self._vad.flush()
             out = self._drain_vad()
             self._vad.reset()
-            self._speech_chunks = 0
+            self._reset_speech_tracking()
             return out
         return out
 
     def flush(self) -> list[AsrSegment]:
         """Flush buffered speech at end of stream."""
         self._vad.flush()
-        self._speech_chunks = 0
+        self._reset_speech_tracking()
         return self._drain_vad()
