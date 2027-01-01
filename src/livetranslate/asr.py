@@ -9,6 +9,7 @@ import numpy as np
 import sherpa_onnx
 
 from .config import Settings
+from .speaker import SpeakerTracker
 
 log = logging.getLogger("livetranslate.asr")
 
@@ -42,6 +43,9 @@ class AsrSegment:
     lid_ms: float
     infer_ms: float
     needs_translation: bool
+    speaker_id: int | None = None
+    speaker_label: str = ""
+    spk_ms: float = 0.0
 
 
 @dataclass
@@ -127,6 +131,9 @@ class VadAsrEngine:
                 provider="cpu",
             )
 
+        # Optional lightweight CAM++ speaker embedding tracker
+        self._speaker = SpeakerTracker(settings)
+
         # Warmup Parakeet with 0.5s silence
         silence = np.zeros(settings.sample_rate // 2, dtype=np.float32)
         s = self._parakeet.create_stream()
@@ -134,9 +141,10 @@ class VadAsrEngine:
         self._parakeet.decode_stream(s)
 
         log.info(
-            "Loaded VAD + Parakeet v3%s%s (%d threads) in %.2fs",
+            "Loaded VAD + Parakeet v3%s%s%s (%d threads) in %.2fs",
             " + Whisper-tiny LID" if self._lid else "",
             " + SenseVoice INT8" if self._sense_voice else "",
+            " + CAM++ Speaker" if self._speaker.enabled else "",
             settings.asr_threads,
             time.perf_counter() - t0,
         )
@@ -168,6 +176,9 @@ class VadAsrEngine:
         self._reset_speech_tracking()
         self._lid_checked_once = False
         self._segments_since_lid = 0
+
+    def reset_speakers(self) -> None:
+        self._speaker.reset()
 
     @property
     def speech_duration_s(self) -> float:
@@ -240,6 +251,8 @@ class VadAsrEngine:
                 return None
             needs_translation = True
 
+        speaker_id, speaker_label, spk_ms = self._speaker.identify(samples, self.settings.sample_rate)
+
         return AsrSegment(
             text=text,
             lang=lang,
@@ -248,6 +261,9 @@ class VadAsrEngine:
             lid_ms=lid_ms,
             infer_ms=infer_ms,
             needs_translation=needs_translation,
+            speaker_id=speaker_id,
+            speaker_label=speaker_label,
+            spk_ms=spk_ms,
         )
 
     def _drain_vad(self) -> list[AsrSegment]:

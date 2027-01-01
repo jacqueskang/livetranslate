@@ -165,6 +165,27 @@
       border-left-color: var(--accent);
     }
 
+    /* Speaker voiceprint accent colors (high contrast on black TV background) */
+    .entry.spk-0 { border-left-color: #38bdf8; }
+    .entry.spk-1 { border-left-color: #fb923c; }
+    .entry.spk-2 { border-left-color: #4ade80; }
+    .entry.spk-3 { border-left-color: #c084fc; }
+
+    .spk-badge {
+      display: none;
+      padding: 2px 10px;
+      border-radius: 6px;
+      font-size: 24px;
+      line-height: 1.3;
+      font-weight: 600;
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+    .spk-badge.spk-0 { display: inline-block; color: #38bdf8; background: rgba(56, 189, 248, 0.16); }
+    .spk-badge.spk-1 { display: inline-block; color: #fb923c; background: rgba(251, 146, 60, 0.16); }
+    .spk-badge.spk-2 { display: inline-block; color: #4ade80; background: rgba(74, 222, 128, 0.16); }
+    .spk-badge.spk-3 { display: inline-block; color: #c084fc; background: rgba(192, 132, 252, 0.16); }
+
     .src-row {
       display: flex;
       align-items: baseline;
@@ -602,10 +623,13 @@
         el.dataset.id = String(item.id);
         const srcRow = document.createElement("div");
         srcRow.className = "src-row";
+        const spkBadge = document.createElement("span");
+        spkBadge.className = "spk-badge";
         const langBadge = document.createElement("span");
         langBadge.className = "lang-badge";
         const srcEl = document.createElement("span");
         srcEl.className = "src-text";
+        srcRow.appendChild(spkBadge);
         srcRow.appendChild(langBadge);
         srcRow.appendChild(srcEl);
 
@@ -617,7 +641,7 @@
         el.appendChild(zhEl);
         el.appendChild(metaEl);
         subtitlesEl.appendChild(el);
-        row = { el, srcRow, langBadge, srcEl, zhEl, metaEl, done: false, completedAt: null };
+        row = { el, srcRow, spkBadge, langBadge, srcEl, zhEl, metaEl, done: false, completedAt: null };
         domMap.set(item.id, row);
         while (subtitlesEl.children.length > 18) {
           const oldest = subtitlesEl.firstChild;
@@ -637,12 +661,24 @@
 
       const langLabel = item.lang_label || (item.lang ? item.lang.toUpperCase() : "");
       const isDirectZh = item.lang === "zh" && !item.src;
+      const hasSpk = typeof item.speaker === "number" && item.speaker >= 0 && item.speaker <= 3;
+      row.el.classList.remove("spk-0", "spk-1", "spk-2", "spk-3");
+      row.spkBadge.className = "spk-badge";
+      if (hasSpk) {
+        const spkCls = "spk-" + item.speaker;
+        row.el.classList.add(spkCls);
+        row.spkBadge.classList.add(spkCls);
+        row.spkBadge.textContent = item.speaker_label || ("说话人 " + String.fromCharCode(65 + item.speaker));
+      } else {
+        row.spkBadge.textContent = "";
+      }
+
       row.langBadge.textContent = langLabel;
       row.langBadge.style.display = langLabel ? "inline-block" : "none";
       row.langBadge.classList.toggle("zh-direct", isDirectZh);
 
       row.srcEl.textContent = item.src || "";
-      row.srcRow.style.display = (langLabel || item.src) ? "flex" : "none";
+      row.srcRow.style.display = (hasSpk || langLabel || item.src) ? "flex" : "none";
 
       const cleanZh = (item.zh || "").replace(/\r?\n+/g, " ").trim();
       const hasZh = Boolean(cleanZh);

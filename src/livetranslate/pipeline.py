@@ -27,6 +27,8 @@ class SubtitleItem:
     ts: str
     lang: str = ""
     lang_label: str = ""
+    speaker: int | None = None
+    speaker_label: str = ""
     src: str = ""
     zh: str = ""
     audio_s: float = 0.0
@@ -193,6 +195,9 @@ class LiveTranslatePipeline:
         self._history.clear()
         self._live_preview = None
         self._last_mt_ctx = None
+        if self.asr is not None:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._asr_executor, self.asr.reset_speakers)
         await self._broadcast({"type": "clear"})
 
     async def set_paused(self, paused: bool) -> None:
@@ -203,6 +208,7 @@ class LiveTranslatePipeline:
         if self.asr is not None:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._asr_executor, self.asr.reset)
+            await loop.run_in_executor(self._asr_executor, self.asr.reset_speakers)
         if self.source != "idle" and self.state in ("listening", "paused"):
             self.state = "paused" if paused else "listening"
         await self._broadcast_status()
@@ -235,6 +241,7 @@ class LiveTranslatePipeline:
         if self.asr is not None:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._asr_executor, self.asr.reset)
+            await loop.run_in_executor(self._asr_executor, self.asr.reset_speakers)
 
         self.source = source
         self.state = "paused" if self.paused else "listening"
@@ -321,6 +328,8 @@ class LiveTranslatePipeline:
                     ts=datetime.now().strftime("%H:%M:%S"),
                     lang=seg.lang,
                     lang_label=seg.lang_label,
+                    speaker=seg.speaker_id,
+                    speaker_label=seg.speaker_label,
                     src=seg.text,
                     audio_s=round(seg.audio_duration_s, 2),
                     lid_ms=round(seg.lid_ms, 0),
@@ -334,6 +343,8 @@ class LiveTranslatePipeline:
                     ts=datetime.now().strftime("%H:%M:%S"),
                     lang=seg.lang,
                     lang_label=seg.lang_label,
+                    speaker=seg.speaker_id,
+                    speaker_label=seg.speaker_label,
                     src="",
                     zh=seg.text,
                     audio_s=round(seg.audio_duration_s, 2),
@@ -346,12 +357,14 @@ class LiveTranslatePipeline:
             self._history.append(item)
 
             log.info(
-                "[ASR #%d | %s | %.2fs -> LID %.0fms + ASR %.0fms%s] %s",
+                "[ASR #%d | %s%s | %.2fs -> LID %.0fms + ASR %.0fms + SPK %.0fms%s] %s",
                 item.id,
                 item.lang,
+                f"/{item.speaker_label}" if item.speaker_label else "",
                 item.audio_s,
                 item.lid_ms,
                 item.asr_ms,
+                seg.spk_ms,
                 " | direct-ZH" if not seg.needs_translation else "",
                 seg.text,
             )

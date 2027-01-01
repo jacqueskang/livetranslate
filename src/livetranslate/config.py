@@ -64,6 +64,10 @@ class Settings:
         return self.root / "models" / "silero_vad.onnx"
 
     @property
+    def speaker_model(self) -> Path:
+        return self.root / "models" / "speaker" / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
+
+    @property
     def mt_gguf(self) -> Path:
         if self.mt_model_path is not None:
             return self.mt_model_path
