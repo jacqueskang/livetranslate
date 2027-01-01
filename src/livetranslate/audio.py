@@ -50,6 +50,19 @@ def list_alsa_capture_devices() -> list[AudioDevice]:
     return devices
 
 
+def pick_preferred_alsa_device(devices: list[AudioDevice]) -> AudioDevice | None:
+    """Prefer external USB audio devices over built-in cards."""
+    if not devices:
+        return None
+    for dev in devices:
+        if "usb" in dev.label.lower():
+            return dev
+    for dev in devices:
+        if not dev.id.startswith("plughw:0,"):
+            return dev
+    return devices[0]
+
+
 def list_sample_files(root: Path) -> list[dict[str, str]]:
     """Return local sample audio files handy for testing without a mic."""
     results: list[dict[str, str]] = []

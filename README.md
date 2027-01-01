@@ -54,4 +54,20 @@ uv run livetranslate --file models/parakeet-tdt-0.6b-v3-int8/test_wavs/fr.wav --
 
 浏览器访问 `http://<主机IP>:8000` 即可全屏观看黑底大号双语滚动字幕；移动鼠标到页面顶部（或点击右上角）可切换输入源、调整字号、切换双语/仅中文显示与查看延迟信息。
 
-> 接入 USB 声卡或麦克风后若 `arecord -l` 看不到设备，请确保当前用户在 `audio` 组：`sudo usermod -aG audio $USER` 后重新登录。
+### 4. 配置开机自启与即插即用（systemd + mDNS）
+
+```bash
+sudo bash deploy/install_service.sh
+```
+
+脚本会自动完成：
+1. 将当前用户加入 `audio` 组，确保能直接采集 USB 声卡/麦克风；
+2. 安装并启用 `avahi-daemon`，局域网设备可直接打开 `http://m90n.local:8000`（无需记 IP）；
+3. 安装并启动 `livetranslate.service` 开机自启服务（默认 `--source auto`，支持 USB 音频热插拔自动开始监听与断线重连）。
+
+常用运维命令：
+```bash
+sudo systemctl status livetranslate   # 查看运行状态
+journalctl -u livetranslate -f        # 查看实时识别与翻译日志
+sudo systemctl restart livetranslate  # 重启服务
+```

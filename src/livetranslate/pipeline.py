@@ -12,7 +12,7 @@ from typing import Any
 import numpy as np
 
 from .asr import AsrSegment, VadAsrEngine
-from .audio import list_alsa_capture_devices, stream_audio_chunks
+from .audio import list_alsa_capture_devices, pick_preferred_alsa_device, stream_audio_chunks
 from .config import Settings
 from .mt import HyMtTranslator
 
@@ -50,9 +50,11 @@ class LiveTranslatePipeline:
 
         self._audio_task: asyncio.Task[None] | None = None
         self._mt_task: asyncio.Task[None] | None = None
+        self._watch_task: asyncio.Task[None] | None = None
 
         self.source: str = "idle"
-        self.state: str = "starting"  # starting | idle | listening | paused | error
+        self.auto_mode: bool = False
+        self.state: str = "starting"  # starting | idle | waiting_device | listening | paused | error
         self.error: str | None = None
         self.paused: bool = False
         self.audio_level: float = 0.0
@@ -72,18 +74,14 @@ class LiveTranslatePipeline:
 
         initial = self.settings.initial_source
         if initial == "auto":
-            devices = list_alsa_capture_devices()
-            if devices:
-                await self.set_source(f"alsa:{devices[0].id}")
-            else:
-                log.info("No ALSA capture devices found; starting in idle mode.")
-                await self._broadcast_status()
+            await self.set_source("auto")
         elif initial and initial != "idle":
             await self.set_source(initial, loop_file=self.settings.loop_file)
         else:
             await self._broadcast_status()
 
     async def stop(self) -> None:
+        await self._stop_watch_task()
         await self._stop_audio_task()
         if self._mt_task is not None:
             self._mt_task.cancel()
@@ -99,6 +97,7 @@ class LiveTranslatePipeline:
         return {
             "state": self.state,
             "source": self.source,
+            "auto_mode": self.auto_mode,
             "paused": self.paused,
             "error": self.error,
             "audio_level": round(self.audio_level, 3),
@@ -149,17 +148,20 @@ class LiveTranslatePipeline:
                 pass
             self._audio_task = None
 
-    async def set_source(self, source: str, loop_file: bool = False) -> None:
+    async def _stop_watch_task(self) -> None:
+        if self._watch_task is not None:
+            self._watch_task.cancel()
+            try:
+                await self._watch_task
+            except asyncio.CancelledError:
+                pass
+            self._watch_task = None
+
+    async def _start_audio_stream(self, source: str, loop_file: bool = False) -> None:
         await self._stop_audio_task()
         self.error = None
         self.audio_level = 0.0
         self.loop_file = loop_file
-
-        if not source or source == "idle":
-            self.source = "idle"
-            self.state = "idle"
-            await self._broadcast_status()
-            return
 
         if self.asr is not None:
             loop = asyncio.get_running_loop()
@@ -172,6 +174,57 @@ class LiveTranslatePipeline:
             self._audio_worker(source, loop_file),
             name=f"audio-worker:{source}",
         )
+
+    async def set_source(self, source: str, loop_file: bool = False) -> None:
+        await self._stop_watch_task()
+        await self._stop_audio_task()
+        self.error = None
+        self.audio_level = 0.0
+        self.loop_file = loop_file
+
+        if source == "auto":
+            self.auto_mode = True
+            devices = await asyncio.to_thread(list_alsa_capture_devices)
+            picked = pick_preferred_alsa_device(devices)
+            if picked is not None:
+                log.info("Auto mode selected ALSA device: %s (%s)", picked.id, picked.label)
+                await self._start_audio_stream(f"alsa:{picked.id}", loop_file=False)
+            else:
+                self.source = "auto"
+                self.state = "waiting_device"
+                log.info("Auto mode waiting for USB/ALSA capture device...")
+                await self._broadcast_status()
+            self._watch_task = asyncio.create_task(self._auto_watch_worker(), name="alsa-auto-watch")
+            return
+
+        self.auto_mode = False
+        if not source or source == "idle":
+            self.source = "idle"
+            self.state = "idle"
+            await self._broadcast_status()
+            return
+
+        await self._start_audio_stream(source, loop_file=loop_file)
+
+    async def _auto_watch_worker(self) -> None:
+        """Poll for USB/ALSA capture devices and auto-attach / auto-recover in plug-and-play mode."""
+        while self.auto_mode:
+            await asyncio.sleep(3.0)
+            if not self.auto_mode:
+                break
+            running = self._audio_task is not None and not self._audio_task.done()
+            if running:
+                continue
+            devices = await asyncio.to_thread(list_alsa_capture_devices)
+            picked = pick_preferred_alsa_device(devices)
+            if picked is not None:
+                log.info("Hot-plug detected ALSA device: %s (%s)", picked.id, picked.label)
+                await self._start_audio_stream(f"alsa:{picked.id}", loop_file=False)
+            elif self.state != "waiting_device":
+                self.source = "auto"
+                self.state = "waiting_device"
+                self.error = None
+                await self._broadcast_status()
 
     async def _emit_asr_segments(self, segments: list[AsrSegment]) -> None:
         for seg in segments:
@@ -236,17 +289,26 @@ class LiveTranslatePipeline:
                 await self._emit_asr_segments(tail_segments)
 
             self.audio_level = 0.0
-            self.state = "idle"
-            self.source = "idle"
+            if self.auto_mode:
+                self.state = "waiting_device"
+                self.source = "auto"
+            else:
+                self.state = "idle"
+                self.source = "idle"
             await self._broadcast_status()
             log.info("Audio stream ended cleanly.")
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            log.exception("Audio worker failed for %s", source)
+            log.warning("Audio worker stopped for %s: %s", source, exc)
             self.audio_level = 0.0
-            self.state = "error"
-            self.error = str(exc)
+            if self.auto_mode:
+                self.state = "waiting_device"
+                self.source = "auto"
+                self.error = f"音频设备已断开，等待重新接入... ({exc})"
+            else:
+                self.state = "error"
+                self.error = str(exc)
             await self._broadcast_status()
 
     async def _mt_worker(self) -> None:

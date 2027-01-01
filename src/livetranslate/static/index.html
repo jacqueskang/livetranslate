@@ -72,6 +72,7 @@
       background: #6b7280;
     }
     .dot.listening { background: #22c55e; box-shadow: 0 0 8px #22c55e; }
+    .dot.waiting_device { background: #f59e0b; box-shadow: 0 0 8px #f59e0b; }
     .dot.paused { background: #f59e0b; }
     .dot.error { background: #ef4444; }
     .dot.starting { background: #38bdf8; }
@@ -408,6 +409,7 @@
       const stateLabels = {
         starting: "模型加载中...",
         idle: "空闲（未选择音频）",
+        waiting_device: "等待插入音频设备...",
         listening: "正在监听",
         paused: "已暂停",
         error: "音频出错",
@@ -427,14 +429,17 @@
         errorBanner.classList.remove("show");
       }
 
-      if (st.state === "idle") {
-        hintDetail.textContent = "当前未开启音频输入。点击右上角或移动鼠标到顶部，选择 USB 音频设备或测试法语文件开始。";
+      if (st.state === "waiting_device") {
+        hintDetail.textContent = "即插即用模式已就绪：插上 USB 声卡或 USB 麦克风后将自动开始监听；也可在顶部选择测试法语音频体验。";
+      } else if (st.state === "idle") {
+        hintDetail.textContent = "当前未开启音频输入。点击右上角或移动鼠标到顶部，选择自动检测 USB 设备或测试法语文件开始。";
       } else if (st.state === "listening") {
         hintDetail.textContent = "正在监听法语语音，检测到讲话后将自动显示法中双语字幕…";
       }
 
-      if (st.source && [...sourceSelect.options].some((o) => o.value === st.source)) {
-        sourceSelect.value = st.source;
+      const selectedVal = st.auto_mode && st.state === "waiting_device" ? "auto" : st.source;
+      if (selectedVal && [...sourceSelect.options].some((o) => o.value === selectedVal)) {
+        sourceSelect.value = selectedVal;
       }
     }
 
@@ -450,6 +455,7 @@
           o.textContent = text;
           sourceSelect.appendChild(o);
         };
+        addOpt("auto", "🔌 自动检测 USB 音频（即插即用）");
         addOpt("idle", "停止 / 空闲");
         for (const d of data.devices || []) {
           addOpt("alsa:" + d.id, "🎤 " + d.label);
