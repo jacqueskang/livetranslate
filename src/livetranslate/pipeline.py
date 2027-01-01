@@ -17,31 +17,9 @@ from .asr import AsrSegment, VadAsrEngine
 from .audio import list_alsa_capture_devices, pick_preferred_alsa_device, stream_audio_chunks
 from .config import Settings
 from .mt import HyMtTranslator
+from .segmenter import SentenceAssembler
 
 log = logging.getLogger("livetranslate.pipeline")
-
-# Short standalone utterances that are already complete and should never wait in the fragment buffer
-_COMPLETE_SHORT_REPLIES = {
-    "yes", "no", "yeah", "yep", "nope", "okay", "ok", "sure", "right", "wait",
-    "stop", "sorry", "thanks", "thank you", "please", "hello", "hi", "hey", "bye",
-    "peace", "fine", "good", "great", "what", "why", "who", "where", "really", "wow",
-    "oui", "non", "ouais", "merci", "pardon", "salut", "bonjour", "bonsoir",
-    "attends", "d'accord", "voilà", "voila", "exact", "hein", "quoi", "super", "bien",
-}
-
-
-def _is_incomplete_fragment(seg: AsrSegment) -> bool:
-    """Detect clipped 1-4 word fragments without terminal punctuation (e.g. 'Whether it')."""
-    if not seg.needs_translation or seg.audio_duration_s >= 2.2:
-        return False
-    text = seg.text.strip()
-    if not text or text[-1] in ".?!…:;":
-        return False
-    words = text.split()
-    if not (1 <= len(words) <= 4):
-        return False
-    norm = " ".join(w.strip(".,?!…:;\"'()").lower() for w in words)
-    return norm not in _COMPLETE_SHORT_REPLIES
 
 
 @dataclass
@@ -92,7 +70,8 @@ class LiveTranslatePipeline:
         self.loop_file: bool = settings.loop_file
         self._last_activity_mono: float = time.monotonic()
         self._last_mt_ctx: tuple[str, str, str, float] | None = None
-        self._pending_frag: AsrSegment | None = None
+        self._segmenter = SentenceAssembler()
+        self._carry_since_mono: float = 0.0
         self._frag_flush_task: asyncio.Task[None] | None = None
         self._prefs_path: Path = settings.root / "data" / "ui_prefs.json"
         self.prefs: dict[str, Any] = self._load_prefs()
@@ -351,25 +330,34 @@ class LiveTranslatePipeline:
                 await self._broadcast_status()
 
     def _cancel_pending_frag(self) -> None:
-        self._pending_frag = None
+        self._segmenter.clear()
+        self._carry_since_mono = 0.0
         if self._frag_flush_task is not None and not self._frag_flush_task.done():
             self._frag_flush_task.cancel()
         self._frag_flush_task = None
 
     async def _flush_pending_frag(self) -> None:
-        frag = self._pending_frag
-        self._pending_frag = None
+        flushed = self._segmenter.flush()
+        self._carry_since_mono = 0.0
         if self._frag_flush_task is not None and not self._frag_flush_task.done():
             if self._frag_flush_task is not asyncio.current_task():
                 self._frag_flush_task.cancel()
         self._frag_flush_task = None
-        if frag is not None:
-            await self._emit_single_segment(frag)
+        if flushed is not None:
+            await self._emit_single_segment(flushed)
 
     async def _delayed_frag_flush(self) -> None:
+        """Flush incomplete trailing clause after 1.2s of silence, or max 4.5s while speech continues."""
         try:
-            await asyncio.sleep(0.55)
-            await self._flush_pending_frag()
+            while self._segmenter.has_pending:
+                await asyncio.sleep(0.3)
+                if not self._segmenter.has_pending:
+                    return
+                age = time.monotonic() - self._carry_since_mono
+                speaking = self.asr is not None and self.asr.is_speech_active
+                if (not speaking and age >= 1.2) or age >= 4.5:
+                    await self._flush_pending_frag()
+                    return
         except asyncio.CancelledError:
             pass
 
@@ -377,29 +365,19 @@ class LiveTranslatePipeline:
         if segments:
             self._last_activity_mono = time.monotonic()
         for seg in segments:
-            if self._pending_frag is not None:
-                frag = self._pending_frag
-                self._cancel_pending_frag()
-                if seg.needs_translation and seg.lang == frag.lang:
-                    seg = AsrSegment(
-                        text=f"{frag.text} {seg.text}",
-                        lang=seg.lang,
-                        lang_label=seg.lang_label,
-                        audio_duration_s=frag.audio_duration_s + seg.audio_duration_s,
-                        lid_ms=frag.lid_ms + seg.lid_ms,
-                        infer_ms=frag.infer_ms + seg.infer_ms,
-                        needs_translation=True,
-                    )
-                    log.info("[ASR merge] Merged clipped fragment -> %s", seg.text)
-                else:
-                    await self._emit_single_segment(frag)
+            ready = self._segmenter.push(seg)
+            for out_seg in ready:
+                await self._emit_single_segment(out_seg)
 
-            if _is_incomplete_fragment(seg):
-                self._pending_frag = seg
-                self._frag_flush_task = asyncio.create_task(self._delayed_frag_flush())
-                continue
-
-            await self._emit_single_segment(seg)
+            if self._segmenter.has_pending:
+                self._carry_since_mono = time.monotonic()
+                if self._frag_flush_task is None or self._frag_flush_task.done():
+                    self._frag_flush_task = asyncio.create_task(self._delayed_frag_flush())
+            else:
+                self._carry_since_mono = 0.0
+                if self._frag_flush_task is not None and not self._frag_flush_task.done():
+                    self._frag_flush_task.cancel()
+                    self._frag_flush_task = None
 
     async def _emit_single_segment(self, seg: AsrSegment) -> None:
         lang_changed = seg.lang != self.current_lang
