@@ -1,0 +1,20 @@
+[Unit]
+Description=LiveTranslate Auto-Display Fullscreen Kiosk (starts only when HDMI/DP monitor is connected)
+After=livetranslate.service systemd-user-sessions.service
+Wants=livetranslate.service
+Conflicts=getty@tty1.service
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/home/jkang/livetranslate
+Environment=KIOSK_USER=jkang
+Environment=KIOSK_URL=http://127.0.0.1:8000
+ExecStart=/home/jkang/livetranslate/deploy/kiosk-watcher.sh
+Restart=on-failure
+RestartSec=3
+KillMode=control-group
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

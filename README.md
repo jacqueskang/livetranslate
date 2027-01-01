@@ -71,3 +71,15 @@ sudo systemctl status livetranslate   # 查看运行状态
 journalctl -u livetranslate -f        # 查看实时识别与翻译日志
 sudo systemctl restart livetranslate  # 重启服务
 ```
+
+### 5. （可选）外接屏幕自动全屏亮屏（Kiosk 模式）
+
+如果直接把 HDMI / DP 显示器接到 M90n，可再执行一次：
+
+```bash
+sudo bash deploy/install_kiosk.sh
+```
+
+- **无屏幕时**：不启动 Xorg 和浏览器，零额外内存占用；
+- **插上屏幕后**（开机前或热插拔均可）：约 3 秒自动全屏打开 `http://127.0.0.1:8000`（无边框、禁用黑屏休眠、自动隐藏光标、安装 `Noto Sans CJK` 中文字体）；
+- **拔掉屏幕后**：自动关闭图形界面释放内存。
