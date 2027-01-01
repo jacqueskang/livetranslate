@@ -16,7 +16,6 @@ LLAMA_DIR = ROOT / "bin" / "llama-cpp"
 
 SILERO_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
 TEN_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/ten-vad.onnx"
-GTCRN_DENOISER_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
 LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 
@@ -64,7 +63,6 @@ def main() -> None:
     for fn, url in (
         ("silero_vad.onnx", SILERO_VAD_URL),
         ("ten-vad.onnx", TEN_VAD_URL),
-        ("gtcrn_simple.onnx", GTCRN_DENOISER_URL),
     ):
         dest = MODELS_DIR / fn
         if not dest.exists():
