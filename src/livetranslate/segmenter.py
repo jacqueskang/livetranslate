@@ -139,6 +139,46 @@ def split_complete_sentences(text: str) -> tuple[list[str], str]:
     return complete, remainder
 
 
+def resegment_queue_tail(
+    prev_src: str, next_src: str, max_merge_chars: int = 220
+) -> tuple[str, str] | None:
+    """When a new STT chunk starts lowercase, check if the last pending queued item had a fake trailing '.'.
+
+    Returns (updated_prev_src, updated_next_src):
+    - If prev_src had an earlier complete sentence + dangling clause ('A. But B.' + 'c d.'),
+      shifts the dangling clause onto next_src -> ('A.', 'But B c d.').
+    - If prev_src was a single half-sentence ('A b.' + 'c d.') and fits within max_merge_chars,
+      merges them into one item -> ('A b c d.', '').
+    - Otherwise returns None.
+    """
+    p = prev_src.strip()
+    n = next_src.strip()
+    if not p or not n:
+        return None
+    # Only trigger when next chunk clearly continues mid-sentence (starts with lowercase letter)
+    if not n[0].islower():
+        return None
+    # Only strip a single trailing period '.' (keep '?' / '!' which are genuine sentence ends)
+    if not p.endswith(".") or p.endswith(".."):
+        return None
+
+    p_no_dot = p[:-1].rstrip()
+    if not p_no_dot:
+        return None
+
+    prev_complete, prev_tail = split_complete_sentences(p_no_dot)
+    if prev_complete and prev_tail:
+        shifted_next = dedup_join(prev_tail, n)
+        return " ".join(prev_complete), shifted_next
+
+    if not prev_complete:
+        merged = dedup_join(p_no_dot, n)
+        if len(merged) <= max_merge_chars:
+            return merged, ""
+
+    return None
+
+
 @dataclass
 class _CarryBuffer:
     text: str

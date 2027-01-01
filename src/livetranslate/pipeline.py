@@ -17,7 +17,7 @@ from .asr import AsrSegment, VadAsrEngine
 from .audio import list_alsa_capture_devices, pick_preferred_alsa_device, stream_audio_chunks
 from .config import Settings
 from .mt import HyMtTranslator
-from .segmenter import SentenceAssembler, dedup_join
+from .segmenter import SentenceAssembler, dedup_join, resegment_queue_tail
 
 log = logging.getLogger("livetranslate.pipeline")
 
@@ -381,6 +381,34 @@ class LiveTranslatePipeline:
                     self._frag_flush_task = None
 
     async def _emit_single_segment(self, seg: AsrSegment) -> None:
+        # Look back at the last waiting (not yet translating) item in the MT queue:
+        # if this new STT segment starts lowercase, repair any fake trailing '.' on the queued item.
+        if seg.needs_translation and self._mt_pending:
+            last_item, _ = self._mt_pending[-1]
+            reseg = resegment_queue_tail(
+                last_item.src, seg.text, max_merge_chars=self.settings.mt_coalesce_max_chars
+            )
+            if reseg is not None:
+                updated_prev, updated_next = reseg
+                last_item.src = updated_prev
+                if not updated_next:
+                    last_item.audio_s = round(last_item.audio_s + seg.audio_duration_s, 2)
+                    last_item.asr_ms = round(last_item.asr_ms + seg.infer_ms, 0)
+                    log.info("[ASR reseg] Merged lowercase continuation into #%d -> %s", last_item.id, last_item.src)
+                    await self._broadcast({"type": "asr", "item": asdict(last_item)})
+                    return
+                log.info("[ASR reseg] Shifted dangling tail from #%d -> next: %s | %s", last_item.id, updated_prev, updated_next)
+                await self._broadcast({"type": "asr", "item": asdict(last_item)})
+                seg = AsrSegment(
+                    text=updated_next,
+                    lang=seg.lang,
+                    lang_label=seg.lang_label,
+                    audio_duration_s=seg.audio_duration_s,
+                    lid_ms=seg.lid_ms,
+                    infer_ms=seg.infer_ms,
+                    needs_translation=True,
+                )
+
         lang_changed = seg.lang != self.current_lang
         self.current_lang = seg.lang
         self.current_lang_label = seg.lang_label
