@@ -158,6 +158,10 @@ class VadAsrEngine:
         self._vad.reset()
         self._speech_chunks = 0
 
+    @property
+    def speech_duration_s(self) -> float:
+        return self._speech_chunks * self.settings.vad_window_size / self.settings.sample_rate
+
     def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
         if self._lid is None:
             return self._last_lang, 0.0

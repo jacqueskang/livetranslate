@@ -134,7 +134,8 @@ sudo bash deploy/install_kiosk.sh
 
 该脚本只安装极简图形组件（`xserver-xorg-core`、`xinit`、`openbox`、`surf` 与 `fonts-noto-cjk` 中文字体，不装完整 GNOME 桌面），并注册 `livetranslate-kiosk.service`：
 - **不接屏幕时**：不启动 Xorg 和浏览器，零额外内存占用；
-- **接上 HDMI / DP 屏幕时**（开机前或热插拔均可）：约 3 秒自动等待后端就绪并无边框全屏打开 `http://127.0.0.1:8000`（禁用黑屏休眠、自动隐藏光标）；
+- **接上 HDMI / DP 屏幕时**（开机前或热插拔均可）：约 3 秒自动等待后端就绪并无边框全屏打开 `http://127.0.0.1:8000`（自动隐藏光标）；
+- **5 分钟无声自动熄屏 + 有声秒唤醒**：连续 5 分钟未检测到人声自动通过 DPMS 关闭显示器背光省电（可在 `livetranslate-kiosk.service` 中调整 `KIOSK_IDLE_SECONDS`），只要电视重新出声、有人说话或轻触屏幕即刻亮屏；
 - **拔掉屏幕后**：自动关闭图形界面释放内存；如需临时切回字符控制台，外接键盘按 `Ctrl+Alt+F2`。
 
 ---

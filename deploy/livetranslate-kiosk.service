@@ -10,6 +10,7 @@ User=root
 WorkingDirectory=/home/jkang/livetranslate
 Environment=KIOSK_USER=jkang
 Environment=KIOSK_URL=http://127.0.0.1:8000
+Environment=KIOSK_IDLE_SECONDS=300
 ExecStart=/home/jkang/livetranslate/deploy/kiosk-watcher.sh
 Restart=on-failure
 RestartSec=3

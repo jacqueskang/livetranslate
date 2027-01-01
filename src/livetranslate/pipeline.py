@@ -64,6 +64,7 @@ class LiveTranslatePipeline:
         self.current_lang: str = ""
         self.current_lang_label: str = ""
         self.loop_file: bool = settings.loop_file
+        self._last_activity_mono: float = time.monotonic()
 
     async def start(self) -> None:
         log.info("Initializing ASR and MT engines...")
@@ -109,6 +110,7 @@ class LiveTranslatePipeline:
             "mt_queue": self._mt_queue.qsize(),
             "current_lang": self.current_lang,
             "current_lang_label": self.current_lang_label,
+            "idle_seconds": round(max(0.0, time.monotonic() - self._last_activity_mono), 1),
         }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -136,11 +138,13 @@ class LiveTranslatePipeline:
         await self._broadcast({"type": "status", "status": self.status_dict()})
 
     async def clear_history(self) -> None:
+        self._last_activity_mono = time.monotonic()
         self._history.clear()
         self._items_by_id.clear()
         await self._broadcast({"type": "clear"})
 
     async def set_paused(self, paused: bool) -> None:
+        self._last_activity_mono = time.monotonic()
         self.paused = paused
         if self.source != "idle" and self.state in ("listening", "paused"):
             self.state = "paused" if paused else "listening"
@@ -183,6 +187,7 @@ class LiveTranslatePipeline:
         )
 
     async def set_source(self, source: str, loop_file: bool = False) -> None:
+        self._last_activity_mono = time.monotonic()
         await self._stop_watch_task()
         await self._stop_audio_task()
         self.error = None
@@ -234,6 +239,8 @@ class LiveTranslatePipeline:
                 await self._broadcast_status()
 
     async def _emit_asr_segments(self, segments: list[AsrSegment]) -> None:
+        if segments:
+            self._last_activity_mono = time.monotonic()
         for seg in segments:
             lang_changed = seg.lang != self.current_lang
             self.current_lang = seg.lang
@@ -323,6 +330,8 @@ class LiveTranslatePipeline:
 
                 loop = asyncio.get_running_loop()
                 segments = await loop.run_in_executor(self._asr_executor, self.asr.accept_chunk, chunk)
+                if self.asr.speech_duration_s >= 0.3:
+                    self._last_activity_mono = time.monotonic()
                 if segments:
                     await self._emit_asr_segments(segments)
 

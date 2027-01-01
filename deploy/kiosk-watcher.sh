@@ -3,7 +3,10 @@ set -euo pipefail
 
 REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 URL="${KIOSK_URL:-http://127.0.0.1:8000}"
+IDLE_SLEEP_S="${KIOSK_IDLE_SECONDS:-300}"
 XINIT_PID=""
+SCREEN_OFF=0
+WAKE_GRACE_UNTIL=0
 
 has_display() {
   grep -q '^connected$' /sys/class/drm/card*-*/status 2>/dev/null
@@ -19,6 +22,30 @@ wait_for_server() {
   return 0
 }
 
+get_idle_seconds() {
+  local json val
+  json="$(curl -fsS --max-time 1 "$URL/api/status" 2>/dev/null || true)"
+  val="$(echo "$json" | grep -oE '"idle_seconds":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
+  echo "${val:-0}"
+}
+
+sleep_display() {
+  if [ "$SCREEN_OFF" -eq 0 ]; then
+    echo "[kiosk-watcher] No speech for >=${IDLE_SLEEP_S}s -> turning display off (DPMS)"
+    DISPLAY=:0 xset +dpms dpms force off 2>/dev/null || true
+    SCREEN_OFF=1
+  fi
+}
+
+wake_display() {
+  if [ "$SCREEN_OFF" -eq 1 ]; then
+    echo "[kiosk-watcher] Speech detected -> waking display"
+    DISPLAY=:0 xset +dpms dpms force on 2>/dev/null || true
+    DISPLAY=:0 xset s reset 2>/dev/null || true
+    SCREEN_OFF=0
+  fi
+}
+
 stop_kiosk() {
   if [ -n "$XINIT_PID" ] && kill -0 "$XINIT_PID" 2>/dev/null; then
     echo "[kiosk-watcher] Stopping kiosk (pid=$XINIT_PID)"
@@ -31,25 +58,47 @@ stop_kiosk() {
     wait "$XINIT_PID" 2>/dev/null || true
   fi
   XINIT_PID=""
+  SCREEN_OFF=0
 }
 
 trap 'stop_kiosk; exit 0' TERM INT EXIT
 
-echo "[kiosk-watcher] Watching DRM connectors for HDMI/DP display..."
+echo "[kiosk-watcher] Watching DRM connectors (idle auto-off: ${IDLE_SLEEP_S}s)..."
 while true; do
-  if has_display; then
-    if [ -z "$XINIT_PID" ] || ! kill -0 "$XINIT_PID" 2>/dev/null; then
+  if [ -n "$XINIT_PID" ] && kill -0 "$XINIT_PID" 2>/dev/null; then
+    # Kiosk is running: handle voice-based auto DPMS sleep/wake
+    if [ "$IDLE_SLEEP_S" -gt 0 ]; then
+      IDLE_NOW="$(get_idle_seconds)"
+      NOW_S="$(date +%s)"
+      if [ "$SCREEN_OFF" -eq 0 ] && [ "$IDLE_NOW" -ge "$IDLE_SLEEP_S" ] && [ "$NOW_S" -ge "$WAKE_GRACE_UNTIL" ]; then
+        sleep_display
+      elif [ "$SCREEN_OFF" -eq 1 ] && [ "$IDLE_NOW" -lt 10 ]; then
+        wake_display
+      elif [ "$SCREEN_OFF" -eq 1 ]; then
+        # Sync flag if user manually tapped touchscreen / moved mouse to wake monitor
+        if DISPLAY=:0 xset q 2>/dev/null | grep -q "Monitor is On"; then
+          echo "[kiosk-watcher] Manual wake detected -> staying awake for ${IDLE_SLEEP_S}s"
+          SCREEN_OFF=0
+          WAKE_GRACE_UNTIL=$(( NOW_S + IDLE_SLEEP_S ))
+        fi
+      fi
+    fi
+
+    # Only tear down Xorg on cable unplug while monitor is awake (DPMS off can drop DP HPD)
+    if [ "$SCREEN_OFF" -eq 0 ] && ! has_display; then
+      echo "[kiosk-watcher] Display disconnected."
+      stop_kiosk
+    fi
+  else
+    XINIT_PID=""
+    SCREEN_OFF=0
+    if has_display; then
       echo "[kiosk-watcher] Display connected! Waiting for LiveTranslate server..."
       wait_for_server
       echo "[kiosk-watcher] Launching fullscreen kiosk on vt1 -> $URL"
       xinit "$REPO_DIR/deploy/kiosk-session.sh" -- :0 vt1 -nolisten tcp -nocursor &
       XINIT_PID=$!
     fi
-  else
-    if [ -n "$XINIT_PID" ]; then
-      echo "[kiosk-watcher] Display disconnected."
-      stop_kiosk
-    fi
   fi
-  sleep 3
+  sleep 2
 done

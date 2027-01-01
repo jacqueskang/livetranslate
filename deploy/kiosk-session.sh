@@ -5,9 +5,11 @@ REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 KIOSK_USER="${KIOSK_USER:-jkang}"
 URL="${KIOSK_URL:-http://127.0.0.1:8000}"
 
-# Auto-configure connected HDMI/DP monitor to native resolution and disable screen blanking
+# Auto-configure connected HDMI/DP monitor to native resolution;
+# keep DPMS enabled with 0 timeout so kiosk-watcher controls sleep/wake cleanly.
 xrandr --auto 2>/dev/null || true
-xset s off -dpms s noblank 2>/dev/null || true
+xset s off s noblank +dpms 2>/dev/null || true
+xset dpms 0 0 0 2>/dev/null || true
 xsetroot -solid "#000000" 2>/dev/null || true
 xhost +SI:localuser:"$KIOSK_USER" 2>/dev/null || true
 
