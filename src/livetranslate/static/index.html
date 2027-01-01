@@ -14,8 +14,8 @@
       --panel-bg: rgba(18, 20, 26, 0.92);
       --border: rgba(255, 255, 255, 0.14);
       --accent: #38bdf8;
-      --zh-size: 48px;
-      --fr-size: 24px;
+      --zh-size: 168px;
+      --fr-size: 56px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -132,7 +132,7 @@
       height: 100vh;
       width: 100%;
       overflow-y: auto;
-      padding: 76px 5vw 10vh 5vw;
+      padding: 12px 1.2vw 2.5vh 1.2vw;
       display: flex;
       flex-direction: column;
       justify-content: flex-end;
@@ -142,21 +142,19 @@
     #subtitles {
       display: flex;
       flex-direction: column;
-      gap: 28px;
+      gap: 24px;
       width: 100%;
-      max-width: 1600px;
       margin: 0 auto;
     }
 
     .entry {
-      padding: 8px 4px;
-      border-left: 4px solid transparent;
-      padding-left: 18px;
+      padding: 2px 4px 2px 18px;
+      border-left: 10px solid transparent;
       transition: opacity 0.35s ease, border-color 0.35s ease;
     }
 
     .entry.old {
-      opacity: 0.62;
+      opacity: 0.38;
     }
     .entry.old .zh { color: var(--zh-old); }
     .entry.old .fr { color: var(--fr-old); }
@@ -168,7 +166,7 @@
 
     .fr {
       font-size: var(--fr-size);
-      line-height: 1.4;
+      line-height: 1.25;
       color: var(--fr-color);
       margin-bottom: 6px;
       font-weight: 400;
@@ -177,11 +175,11 @@
 
     .zh {
       font-size: var(--zh-size);
-      line-height: 1.38;
+      line-height: 1.22;
       color: var(--zh-color);
-      font-weight: 600;
-      letter-spacing: 0.02em;
-      text-shadow: 0 2px 10px rgba(0, 0, 0, 0.8);
+      font-weight: 700;
+      letter-spacing: 0.01em;
+      text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
     }
 
     .zh.pending::after {
@@ -305,14 +303,14 @@
 
     const domMap = new Map();
     let currentState = { state: "starting", paused: false, source: "idle" };
-    let zhSize = parseInt(localStorage.getItem("lt_zh_size") || "48", 10);
+    let zhSize = parseInt(localStorage.getItem("lt_zh_size_v4") || "168", 10);
     let showFr = (localStorage.getItem("lt_show_fr") ?? "1") === "1";
     let showMeta = (localStorage.getItem("lt_show_meta") ?? "0") === "1";
     let hideTimer = null;
 
     function applyPrefs() {
-      zhSize = Math.max(24, Math.min(96, zhSize));
-      const frSize = Math.max(16, Math.round(zhSize * 0.52));
+      zhSize = Math.max(48, Math.min(240, zhSize));
+      const frSize = Math.max(24, Math.round(zhSize * 0.33));
       document.documentElement.style.setProperty("--zh-size", zhSize + "px");
       document.documentElement.style.setProperty("--fr-size", frSize + "px");
       document.body.classList.toggle("hide-fr", !showFr);
@@ -320,7 +318,7 @@
       btnFr.classList.toggle("active", showFr);
       btnFr.textContent = showFr ? "双语" : "仅中文";
       btnMeta.classList.toggle("active", showMeta);
-      localStorage.setItem("lt_zh_size", String(zhSize));
+      localStorage.setItem("lt_zh_size_v4", String(zhSize));
       localStorage.setItem("lt_show_fr", showFr ? "1" : "0");
       localStorage.setItem("lt_show_meta", showMeta ? "1" : "0");
     }
@@ -490,8 +488,8 @@
 
     btnFr.addEventListener("click", () => { showFr = !showFr; applyPrefs(); });
     btnMeta.addEventListener("click", () => { showMeta = !showMeta; applyPrefs(); });
-    btnSmaller.addEventListener("click", () => { zhSize -= 4; applyPrefs(); });
-    btnLarger.addEventListener("click", () => { zhSize += 4; applyPrefs(); });
+    btnSmaller.addEventListener("click", () => { zhSize -= 12; applyPrefs(); });
+    btnLarger.addEventListener("click", () => { zhSize += 12; applyPrefs(); });
     btnClear.addEventListener("click", async () => {
       await fetch("/api/clear", { method: "POST" });
     });
