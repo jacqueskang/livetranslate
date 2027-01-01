@@ -27,8 +27,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--loop", action="store_true", help="Loop file playback continuously")
     p.add_argument("--asr-threads", type=int, default=2, help="Threads for Parakeet ASR (default: 2)")
     p.add_argument("--mt-threads", type=int, default=2, help="Threads for HY-MT1.5 llama-server (default: 2)")
-    p.add_argument("--vad-threshold", type=float, default=0.45, help="Silero VAD threshold (default: 0.45)")
-    p.add_argument("--min-silence", type=float, default=0.40, help="Min silence to split utterance (default: 0.40s)")
+    p.add_argument("--vad-threshold", type=float, default=0.28, help="Silero VAD threshold (default: 0.28)")
+    p.add_argument("--min-silence", type=float, default=0.35, help="Min silence to split utterance (default: 0.35s)")
     p.add_argument("--max-speech", type=float, default=5.5, help="Max utterance length before forced split (default: 5.5s)")
     p.add_argument("--llama-port", type=int, default=18080, help="Internal llama-server port (default: 18080)")
     p.add_argument("--list-devices", action="store_true", help="List ALSA capture devices and local test samples, then exit")
@@ -71,4 +71,4 @@ def main(argv: list[str] | None = None) -> None:
         sys.exit(0)
 
     app = create_app(settings)
-    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info")
+    uvicorn.run(app, host=settings.host, port=settings.port, log_level="info", access_log=False)

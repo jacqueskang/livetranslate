@@ -23,9 +23,9 @@ class Settings:
     # Audio & Silero VAD tuning
     sample_rate: int = 16000
     vad_window_size: int = 512  # 32ms @ 16kHz
-    vad_threshold: float = 0.45
-    vad_min_silence_s: float = 0.40
-    vad_min_speech_s: float = 0.25
+    vad_threshold: float = 0.28
+    vad_min_silence_s: float = 0.35
+    vad_min_speech_s: float = 0.20
     vad_max_speech_s: float = 5.5
 
     # llama-server settings

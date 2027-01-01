@@ -113,7 +113,7 @@ def build_ffmpeg_cmd(source: str, sample_rate: int = 16000, loop_file: bool = Fa
             *base,
             "-f", "alsa",
             "-i", dev,
-            "-af", "highpass=f=100",
+            "-af", "highpass=f=100,acompressor=threshold=-36dB:ratio=4:attack=10:release=150:makeup=12dB,alimiter=limit=0.95",
             "-ac", "1",
             "-ar", str(sample_rate),
             "-f", "s16le",
