@@ -3,19 +3,19 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>LiveTranslate — 实时法中字幕</title>
+  <title>LiveTranslate — 智能中文字幕</title>
   <style>
     :root {
       --bg: #000000;
       --zh-color: #ffffff;
       --zh-old: #a8b0bc;
-      --fr-color: #d8c88a;
-      --fr-old: #7f785c;
+      --src-color: #d8c88a;
+      --src-old: #7f785c;
       --panel-bg: rgba(18, 20, 26, 0.92);
       --border: rgba(255, 255, 255, 0.14);
       --accent: #38bdf8;
       --zh-size: 168px;
-      --fr-size: 56px;
+      --src-size: 56px;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -108,24 +108,24 @@
 
     .spacer { flex: 1; }
 
-    /* Minimal corner badge when toolbar is hidden */
+    /* Subtle corner badge showing live state & detected language */
     #mini-status {
       position: fixed;
-      top: 12px;
-      right: 16px;
+      top: 14px;
+      right: 18px;
       z-index: 15;
       display: flex;
       align-items: center;
       gap: 8px;
-      padding: 6px 10px;
+      padding: 6px 14px;
       border-radius: 999px;
-      background: rgba(255, 255, 255, 0.06);
-      font-size: 12px;
-      color: rgba(255, 255, 255, 0.55);
+      background: rgba(255, 255, 255, 0.08);
+      font-size: 18px;
+      color: rgba(255, 255, 255, 0.65);
       cursor: pointer;
-      transition: opacity 0.2s ease;
+      transition: opacity 0.2s ease, background 0.2s ease;
     }
-    #mini-status:hover { color: #fff; background: rgba(255, 255, 255, 0.16); }
+    #mini-status:hover { color: #fff; background: rgba(255, 255, 255, 0.18); }
 
     /* Main scrolling subtitle area */
     #stage {
@@ -157,18 +157,43 @@
       opacity: 0.38;
     }
     .entry.old .zh { color: var(--zh-old); }
-    .entry.old .fr { color: var(--fr-old); }
+    .entry.old .src-text { color: var(--src-old); }
 
     .entry.latest {
       opacity: 1;
       border-left-color: var(--accent);
     }
 
-    .fr {
-      font-size: var(--fr-size);
-      line-height: 1.25;
-      color: var(--fr-color);
+    .src-row {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 12px;
       margin-bottom: 6px;
+    }
+
+    .lang-badge {
+      display: inline-block;
+      padding: 2px 10px;
+      border-radius: 6px;
+      font-size: 24px;
+      line-height: 1.3;
+      font-weight: 500;
+      color: rgba(255, 255, 255, 0.72);
+      background: rgba(255, 255, 255, 0.12);
+      vertical-align: middle;
+      flex-shrink: 0;
+    }
+
+    .lang-badge.zh-direct {
+      color: #86efac;
+      background: rgba(34, 197, 94, 0.18);
+    }
+
+    .src-text {
+      font-size: var(--src-size);
+      line-height: 1.25;
+      color: var(--src-color);
       font-weight: 400;
       letter-spacing: 0.01em;
     }
@@ -195,13 +220,13 @@
 
     .meta {
       margin-top: 6px;
-      font-size: 13px;
+      font-size: 15px;
       color: rgba(255, 255, 255, 0.38);
       font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
       display: none;
     }
     body.show-meta .meta { display: block; }
-    body.hide-fr .fr { display: none; }
+    body.hide-src .src-text { display: none; }
 
     #empty-hint {
       position: fixed;
@@ -210,14 +235,14 @@
       flex-direction: column;
       align-items: center;
       justify-content: center;
-      gap: 14px;
-      color: rgba(255, 255, 255, 0.45);
+      gap: 18px;
+      color: rgba(255, 255, 255, 0.48);
       pointer-events: none;
       text-align: center;
       padding: 24px;
     }
-    #empty-hint h1 { font-size: 32px; font-weight: 500; color: rgba(255, 255, 255, 0.75); }
-    #empty-hint p { font-size: 18px; max-width: 680px; line-height: 1.6; }
+    #empty-hint h1 { font-size: 56px; font-weight: 600; color: rgba(255, 255, 255, 0.82); }
+    #empty-hint p { font-size: 26px; max-width: 900px; line-height: 1.6; }
     #empty-hint.hidden { display: none; }
 
     #error-banner {
@@ -231,7 +256,7 @@
       color: #fff;
       padding: 10px 18px;
       border-radius: 10px;
-      font-size: 15px;
+      font-size: 18px;
       max-width: 90vw;
     }
     #error-banner.show { display: block; }
@@ -246,6 +271,7 @@
     </div>
 
     <select id="source-select" title="选择音频输入源">
+      <option value="auto">🔌 自动检测 USB 音频（即插即用）</option>
       <option value="idle">停止 / 空闲</option>
     </select>
     <button id="btn-apply-source">切换输入</button>
@@ -253,7 +279,7 @@
 
     <div class="spacer"></div>
 
-    <button id="btn-fr" class="active">双语</button>
+    <button id="btn-src" class="active">显示原文</button>
     <button id="btn-meta">延迟</button>
     <button id="btn-smaller" title="缩小字号">A-</button>
     <button id="btn-larger" title="放大字号">A+</button>
@@ -263,12 +289,12 @@
 
   <div id="mini-status" title="点击展开控制栏">
     <span id="mini-dot" class="dot"></span>
-    <span id="mini-text">设置</span>
+    <span id="mini-text">智能中文字幕</span>
   </div>
 
   <div id="empty-hint">
-    <h1>LiveTranslate · 法语 → 中文实时字幕</h1>
-    <p id="hint-detail">正在等待语音输入… 移动鼠标到顶部可切换 USB 音频设备或测试音频文件。</p>
+    <h1>LiveTranslate · 智能中文字幕</h1>
+    <p id="hint-detail">正在等待语音输入… 自动识别多国语言，中文直接显示、外语实时翻译为中文。</p>
   </div>
 
   <div id="stage">
@@ -294,7 +320,7 @@
 
     const btnApplySource = document.getElementById("btn-apply-source");
     const btnPause = document.getElementById("btn-pause");
-    const btnFr = document.getElementById("btn-fr");
+    const btnSrc = document.getElementById("btn-src");
     const btnMeta = document.getElementById("btn-meta");
     const btnSmaller = document.getElementById("btn-smaller");
     const btnLarger = document.getElementById("btn-larger");
@@ -302,24 +328,24 @@
     const btnFullscreen = document.getElementById("btn-fullscreen");
 
     const domMap = new Map();
-    let currentState = { state: "starting", paused: false, source: "idle" };
+    let currentState = { state: "starting", paused: false, source: "idle", current_lang_label: "" };
     let zhSize = parseInt(localStorage.getItem("lt_zh_size_v4") || "168", 10);
-    let showFr = (localStorage.getItem("lt_show_fr") ?? "1") === "1";
+    let showSrc = (localStorage.getItem("lt_show_src") ?? "1") === "1";
     let showMeta = (localStorage.getItem("lt_show_meta") ?? "0") === "1";
     let hideTimer = null;
 
     function applyPrefs() {
       zhSize = Math.max(48, Math.min(240, zhSize));
-      const frSize = Math.max(24, Math.round(zhSize * 0.33));
+      const srcSize = Math.max(24, Math.round(zhSize * 0.33));
       document.documentElement.style.setProperty("--zh-size", zhSize + "px");
-      document.documentElement.style.setProperty("--fr-size", frSize + "px");
-      document.body.classList.toggle("hide-fr", !showFr);
+      document.documentElement.style.setProperty("--src-size", srcSize + "px");
+      document.body.classList.toggle("hide-src", !showSrc);
       document.body.classList.toggle("show-meta", showMeta);
-      btnFr.classList.toggle("active", showFr);
-      btnFr.textContent = showFr ? "双语" : "仅中文";
+      btnSrc.classList.toggle("active", showSrc);
+      btnSrc.textContent = showSrc ? "显示原文" : "仅中文";
       btnMeta.classList.toggle("active", showMeta);
       localStorage.setItem("lt_zh_size_v4", String(zhSize));
-      localStorage.setItem("lt_show_fr", showFr ? "1" : "0");
+      localStorage.setItem("lt_show_src", showSrc ? "1" : "0");
       localStorage.setItem("lt_show_meta", showMeta ? "1" : "0");
     }
     applyPrefs();
@@ -361,32 +387,51 @@
       if (!row) {
         const el = document.createElement("div");
         el.className = "entry latest";
-        const frEl = document.createElement("div");
-        frEl.className = "fr";
+        const srcRow = document.createElement("div");
+        srcRow.className = "src-row";
+        const langBadge = document.createElement("span");
+        langBadge.className = "lang-badge";
+        const srcEl = document.createElement("span");
+        srcEl.className = "src-text";
+        srcRow.appendChild(langBadge);
+        srcRow.appendChild(srcEl);
+
         const zhEl = document.createElement("div");
         zhEl.className = "zh";
         const metaEl = document.createElement("div");
         metaEl.className = "meta";
-        el.appendChild(frEl);
+        el.appendChild(srcRow);
         el.appendChild(zhEl);
         el.appendChild(metaEl);
         subtitlesEl.appendChild(el);
-        row = { el, frEl, zhEl, metaEl };
+        row = { el, srcRow, langBadge, srcEl, zhEl, metaEl };
         domMap.set(item.id, row);
-        // Keep DOM bounded
         while (subtitlesEl.children.length > 80) {
           subtitlesEl.removeChild(subtitlesEl.firstChild);
         }
       }
-      row.frEl.textContent = item.fr || "";
+
+      const langLabel = item.lang_label || (item.lang ? item.lang.toUpperCase() : "");
+      const isDirectZh = item.lang === "zh" && !item.src;
+      row.langBadge.textContent = langLabel;
+      row.langBadge.style.display = langLabel ? "inline-block" : "none";
+      row.langBadge.classList.toggle("zh-direct", isDirectZh);
+
+      row.srcEl.textContent = item.src || "";
+      row.srcRow.style.display = (langLabel || item.src) ? "flex" : "none";
+
       row.zhEl.textContent = item.zh || (item.done ? "" : "翻译中");
       row.zhEl.classList.toggle("pending", !item.done);
+
       const parts = [item.ts || ""];
+      if (langLabel) parts.push(langLabel);
       if (item.audio_s) parts.push(`语音 ${item.audio_s}s`);
-      if (item.asr_ms) parts.push(`ASR ${Math.round(item.asr_ms)}ms`);
+      if (item.lid_ms) parts.push(`语种 ${Math.round(item.lid_ms)}ms`);
+      if (item.asr_ms) parts.push(`识别 ${Math.round(item.asr_ms)}ms`);
       if (item.ttft_ms) parts.push(`首字 ${Math.round(item.ttft_ms)}ms`);
       if (item.mt_ms) parts.push(`翻译 ${Math.round(item.mt_ms)}ms`);
       row.metaEl.textContent = parts.filter(Boolean).join(" · ");
+
       refreshLatestHighlight();
       scrollToBottom();
     }
@@ -408,15 +453,16 @@
         starting: "模型加载中...",
         idle: "空闲（未选择音频）",
         waiting_device: "等待插入音频设备...",
-        listening: "正在监听",
+        listening: "监听中",
         paused: "已暂停",
         error: "音频出错",
       };
-      const label = stateLabels[st.state] || st.state;
+      const baseLabel = stateLabels[st.state] || st.state;
+      const langSuffix = st.current_lang_label ? ` · ${st.current_lang_label}` : "";
       statusDot.className = "dot " + (st.state || "");
       miniDot.className = "dot " + (st.state || "");
-      statusText.textContent = label;
-      miniText.textContent = st.state === "listening" ? "监听中" : label;
+      statusText.textContent = baseLabel + (st.state === "listening" ? langSuffix : "");
+      miniText.textContent = st.state === "listening" ? (st.current_lang_label || "监听中") : baseLabel;
       btnPause.textContent = st.paused ? "继续" : "暂停";
       btnPause.classList.toggle("active", !!st.paused);
 
@@ -428,11 +474,11 @@
       }
 
       if (st.state === "waiting_device") {
-        hintDetail.textContent = "即插即用模式已就绪：插上 USB 声卡或 USB 麦克风后将自动开始监听；也可在顶部选择测试法语音频体验。";
+        hintDetail.textContent = "即插即用模式已就绪：插上 USB 声卡或麦克风后自动识别语种并显示中文字幕。";
       } else if (st.state === "idle") {
-        hintDetail.textContent = "当前未开启音频输入。点击右上角或移动鼠标到顶部，选择自动检测 USB 设备或测试法语文件开始。";
+        hintDetail.textContent = "当前未开启音频输入。移动鼠标到顶部可切换自动检测 USB 设备或测试音频。";
       } else if (st.state === "listening") {
-        hintDetail.textContent = "正在监听法语语音，检测到讲话后将自动显示法中双语字幕…";
+        hintDetail.textContent = "正在监听语音… 自动识别中文、法语、英语、德语、西语、日语、韩语等并实时显示中文字幕。";
       }
 
       const selectedVal = st.auto_mode && st.state === "waiting_device" ? "auto" : st.source;
@@ -486,7 +532,7 @@
       });
     });
 
-    btnFr.addEventListener("click", () => { showFr = !showFr; applyPrefs(); });
+    btnSrc.addEventListener("click", () => { showSrc = !showSrc; applyPrefs(); });
     btnMeta.addEventListener("click", () => { showMeta = !showMeta; applyPrefs(); });
     btnSmaller.addEventListener("click", () => { zhSize -= 12; applyPrefs(); });
     btnLarger.addEventListener("click", () => { zhSize += 12; applyPrefs(); });

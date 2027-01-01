@@ -48,6 +48,14 @@ class Settings:
         return self.root / "models" / "parakeet-tdt-0.6b-v3-int8"
 
     @property
+    def lid_dir(self) -> Path:
+        return self.root / "models" / "whisper-tiny-lid"
+
+    @property
+    def sense_voice_dir(self) -> Path:
+        return self.root / "models" / "sense-voice-int8"
+
+    @property
     def vad_model(self) -> Path:
         return self.root / "models" / "silero_vad.onnx"
 

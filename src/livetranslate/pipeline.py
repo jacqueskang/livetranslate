@@ -23,9 +23,12 @@ log = logging.getLogger("livetranslate.pipeline")
 class SubtitleItem:
     id: int
     ts: str
-    fr: str
+    lang: str = ""
+    lang_label: str = ""
+    src: str = ""
     zh: str = ""
     audio_s: float = 0.0
+    lid_ms: float = 0.0
     asr_ms: float = 0.0
     ttft_ms: float = 0.0
     mt_ms: float = 0.0
@@ -58,6 +61,8 @@ class LiveTranslatePipeline:
         self.error: str | None = None
         self.paused: bool = False
         self.audio_level: float = 0.0
+        self.current_lang: str = ""
+        self.current_lang_label: str = ""
         self.loop_file: bool = settings.loop_file
 
     async def start(self) -> None:
@@ -102,6 +107,8 @@ class LiveTranslatePipeline:
             "error": self.error,
             "audio_level": round(self.audio_level, 3),
             "mt_queue": self._mt_queue.qsize(),
+            "current_lang": self.current_lang,
+            "current_lang_label": self.current_lang_label,
         }
 
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
@@ -228,23 +235,60 @@ class LiveTranslatePipeline:
 
     async def _emit_asr_segments(self, segments: list[AsrSegment]) -> None:
         for seg in segments:
-            item = SubtitleItem(
-                id=self._next_id,
-                ts=datetime.now().strftime("%H:%M:%S"),
-                fr=seg.text,
-                audio_s=round(seg.audio_duration_s, 2),
-                asr_ms=round(seg.infer_ms, 0),
-            )
+            lang_changed = seg.lang != self.current_lang
+            self.current_lang = seg.lang
+            self.current_lang_label = seg.lang_label
+
+            if seg.needs_translation:
+                item = SubtitleItem(
+                    id=self._next_id,
+                    ts=datetime.now().strftime("%H:%M:%S"),
+                    lang=seg.lang,
+                    lang_label=seg.lang_label,
+                    src=seg.text,
+                    audio_s=round(seg.audio_duration_s, 2),
+                    lid_ms=round(seg.lid_ms, 0),
+                    asr_ms=round(seg.infer_ms, 0),
+                    done=False,
+                )
+            else:
+                # Chinese detected -> display directly without translation!
+                item = SubtitleItem(
+                    id=self._next_id,
+                    ts=datetime.now().strftime("%H:%M:%S"),
+                    lang=seg.lang,
+                    lang_label=seg.lang_label,
+                    src="",
+                    zh=seg.text,
+                    audio_s=round(seg.audio_duration_s, 2),
+                    lid_ms=round(seg.lid_ms, 0),
+                    asr_ms=round(seg.infer_ms, 0),
+                    done=True,
+                )
+
             self._next_id += 1
             self._history.append(item)
             self._items_by_id[item.id] = item
-            # Trim old dict references
             if len(self._items_by_id) > self.settings.max_history * 2:
                 valid = {it.id for it in self._history}
                 self._items_by_id = {k: v for k, v in self._items_by_id.items() if k in valid}
 
-            log.info("[ASR #%d | %.2fs -> %.0fms] %s", item.id, item.audio_s, item.asr_ms, item.fr)
+            log.info(
+                "[ASR #%d | %s | %.2fs -> LID %.0fms + ASR %.0fms%s] %s",
+                item.id,
+                item.lang,
+                item.audio_s,
+                item.lid_ms,
+                item.asr_ms,
+                " | direct-ZH" if not seg.needs_translation else "",
+                seg.text,
+            )
             await self._broadcast({"type": "asr", "item": asdict(item)})
+            if lang_changed:
+                await self._broadcast_status()
+
+            if not seg.needs_translation:
+                continue
 
             # Enqueue for MT; drop oldest pending if queue is saturated to stay real-time
             if self._mt_queue.full():
@@ -318,7 +362,7 @@ class LiveTranslatePipeline:
             ttft_ms = 0.0
             parts: list[str] = []
             try:
-                async for delta in self.mt.translate_stream(item.fr):
+                async for delta in self.mt.translate_stream(item.src):
                     if not parts:
                         ttft_ms = (time.perf_counter() - t0) * 1000.0
                     parts.append(delta)

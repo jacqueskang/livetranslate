@@ -1,20 +1,22 @@
-# LiveTranslate
+# LiveTranslate — 本地智能中文字幕
 
-本地实时 **法语 → 简体中文** 字幕工具，专为低功耗无独显主机（如 ThinkCentre M90n-1，i3-8145UE 2 核 4 线程、8 GB 内存）设计，无需云端 API。
+本地实时 **多语种智能中文字幕** 工具，专为低功耗无独显主机（如 ThinkCentre M90n-1，i3-8145UE 2 核 4 线程、8 GB 内存）设计，无需云端 API。
 
-## 架构与实测表现
+## 架构与能力
 
 ```text
 电视音频 (ALSA / 本地测试音频)
   → ffmpeg (16 kHz 单声道 PCM)
   → Silero VAD (ONNX, 1t)
-  → Parakeet-TDT-0.6B-v3 INT8 (sherpa-onnx, 2t, RTF ~0.15)  ──▶ WebSocket 立刻上屏法语
-  → HY-MT1.5-1.8B Q4_K_M (llama-server, 2t, 流式 + cache_prompt) ──▶ WebSocket 逐字吐出中文
+  → Whisper-tiny 语种识别 (INT8, ~200-300 ms)
+      ├─ 中文 (zh)        → SenseVoice-Small INT8 (~450 ms)  ──▶ 直接大字上屏（跳过翻译）
+      ├─ 欧洲 25 语种     → Parakeet-TDT-0.6B-v3 INT8        ──▶ HY-MT1.5-1.8B 流式译为中文
+      └─ 日/韩/粤语       → SenseVoice-Small INT8            ──▶ HY-MT1.5-1.8B 流式译为简体中文
 ```
 
-- **总常驻内存**：约 **2.94 GB**（Parakeet + FastAPI ~985 MB，`llama-server` ~1.95 GB）
-- **延迟**：5 秒语音段 ASR 约 `0.7–0.9s`，中文流式首字（TTFT）约 `0.7–1.4s`，满载并发不积压
-- 详细设计与硬件选型见 [PROJECT.md](PROJECT.md)，完整实测对比报告（含 NLLB-600M vs HY-MT1.5-1.8B 逐句对比）见 [benchmarks/RESULTS.md](benchmarks/RESULTS.md)。
+- **总常驻内存**：约 **3.3–3.5 GB**（本机 7.6 GiB RAM 余量充足）
+- **延迟**：中文直出 ~0.7s；外语 5 秒段 ASR 约 `0.7–0.9s` + 中文流式首字（TTFT）约 `0.7–1.4s`
+- 详细硬件调研见 [PROJECT.md](PROJECT.md)，完整实测对比报告见 [benchmarks/RESULTS.md](benchmarks/RESULTS.md)。
 
 ## 快速开始
 
@@ -35,8 +37,10 @@ uv run python scripts/download_models.py
 
 将自动下载：
 - `models/silero_vad.onnx`（632 KB）
-- `models/parakeet-tdt-0.6b-v3-int8`（642 MB）
-- `models/hy-mt1.5-1.8b-gguf/HY-MT1.5-1.8B-Q4_K_M.gguf`（1.1 GB）
+- `models/whisper-tiny-lid/`（99 MB，多语种检测）
+- `models/parakeet-tdt-0.6b-v3-int8`（642 MB，25 种欧洲语言识别）
+- `models/sense-voice-int8/`（230 MB，中文 / 粤语 / 日语 / 韩语识别）
+- `models/hy-mt1.5-1.8b-gguf/HY-MT1.5-1.8B-Q4_K_M.gguf`（1.1 GB，翻译）
 - `bin/llama-cpp/`（`llama.cpp` 预编译 Linux x64 二进制，约 61 MB）
 
 ### 3. 启动服务

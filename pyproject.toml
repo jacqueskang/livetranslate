@@ -1,7 +1,7 @@
 [project]
 name = "livetranslate"
 version = "0.1.0"
-description = "Local real-time French-to-Simplified-Chinese subtitle tool for CPU-only Linux hosts"
+description = "Local real-time multilingual smart Chinese subtitle server for CPU-only Linux hosts"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.170.9",

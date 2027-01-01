@@ -14,7 +14,7 @@ from .server import create_app
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
         prog="livetranslate",
-        description="Local real-time French -> Simplified Chinese subtitle server.",
+        description="Local real-time multilingual smart Chinese subtitle server.",
     )
     p.add_argument("--host", default="0.0.0.0", help="Bind host (default: 0.0.0.0)")
     p.add_argument("--port", type=int, default=8000, help="HTTP/WebSocket port (default: 8000)")

@@ -72,6 +72,22 @@ def main() -> None:
         local_dir=str(MODELS_DIR / "parakeet-tdt-0.6b-v3-int8"),
     )
 
+    print("[download] csukuangfj/sherpa-onnx-whisper-tiny (INT8 LID)")
+    for fn in ("tiny-encoder.int8.onnx", "tiny-decoder.int8.onnx"):
+        hf_hub_download(
+            repo_id="csukuangfj/sherpa-onnx-whisper-tiny",
+            filename=fn,
+            local_dir=str(MODELS_DIR / "whisper-tiny-lid"),
+        )
+
+    print("[download] csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 (INT8)")
+    for fn in ("model.int8.onnx", "tokens.txt", "test_wavs/zh.wav", "test_wavs/ja.wav", "test_wavs/ko.wav", "test_wavs/yue.wav"):
+        hf_hub_download(
+            repo_id="csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17",
+            filename=fn,
+            local_dir=str(MODELS_DIR / "sense-voice-int8"),
+        )
+
     print("[download] tencent/HY-MT1.5-1.8B-GGUF (HY-MT1.5-1.8B-Q4_K_M.gguf)")
     hf_hub_download(
         repo_id="tencent/HY-MT1.5-1.8B-GGUF",

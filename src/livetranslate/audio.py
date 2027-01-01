@@ -69,6 +69,7 @@ def list_sample_files(root: Path) -> list[dict[str, str]]:
     search_dirs = [
         root / "benchmarks" / "samples",
         root / "models" / "parakeet-tdt-0.6b-v3-int8" / "test_wavs",
+        root / "models" / "sense-voice-int8" / "test_wavs",
     ]
     for folder in search_dirs:
         if not folder.exists():
