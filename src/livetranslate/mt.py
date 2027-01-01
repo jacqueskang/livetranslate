@@ -15,6 +15,9 @@ from .config import Settings
 log = logging.getLogger("livetranslate.mt")
 
 
+SYSTEM_PROMPT = "将口语意译为简洁精炼的简体中文字幕，只输出中文。"
+
+
 class HyMtTranslator:
     """Managed llama-server wrapper for local GGUF streaming translation (default: Qwen3.5-2B Q4_K_M, Apache 2.0)."""
 
@@ -49,12 +52,16 @@ class HyMtTranslator:
                 "-tb", str(self.settings.mt_batch_threads),
                 "-c", str(self.settings.llama_ctx_size),
                 "-np", "1",
-                "--cache-ram", "0",
+                "--cache-ram", "64",
+                "--no-cache-idle-slots",
                 "-fa", "on",
                 "--reasoning-budget", "0",
                 "--no-warmup",
                 "--log-disable",
             ]
+            # Enable speculative decoding with Qwen3.5-0.8B draft model when using default 2B model
+            if self.settings.mt_model_path is None and self.settings.mt_draft_gguf.exists():
+                cmd.extend(["-md", str(self.settings.mt_draft_gguf), "--spec-draft-n-max", "6"])
             log.info("Starting llama-server: %s", " ".join(cmd))
             t0 = time.perf_counter()
             self._proc = subprocess.Popen(
@@ -122,10 +129,12 @@ class HyMtTranslator:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 
-        # Keep prompt ultra-lean (~20 prefix tokens) and ask for concise TV subtitle phrasing
-        prompt = f"将以下口语意译为简洁精炼的简体中文字幕，只输出中文：\n\n{text}"
+        # Put static instruction in system role so llama-server hits prefix checkpoint (cache_n ~21)
         payload = {
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": [
+                {"role": "system", "content": SYSTEM_PROMPT},
+                {"role": "user", "content": text},
+            ],
             "temperature": self.settings.mt_temperature,
             "top_k": 20,
             "top_p": 0.6,

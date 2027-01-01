@@ -100,6 +100,13 @@ def main() -> None:
         local_dir=str(MODELS_DIR / "qwen3.5-2b-gguf"),
     )
 
+    print("[download] unsloth/Qwen3.5-0.8B-GGUF (Qwen3.5-0.8B-Q4_K_M.gguf speculative draft, Apache 2.0)")
+    hf_hub_download(
+        repo_id="unsloth/Qwen3.5-0.8B-GGUF",
+        filename="Qwen3.5-0.8B-Q4_K_M.gguf",
+        local_dir=str(MODELS_DIR / "qwen3.5-0.8b-gguf"),
+    )
+
     download_llama_cpp()
     print("All models and binaries are ready.")
 

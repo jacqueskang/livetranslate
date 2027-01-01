@@ -172,7 +172,6 @@
     .entry {
       padding: 2px 4px 2px 18px;
       border-left: 10px solid transparent;
-      transition: opacity 0.4s linear, border-color 0.4s ease;
     }
 
     body.time-mode .entry {
@@ -231,7 +230,6 @@
       font-weight: 700;
       letter-spacing: 0.01em;
       white-space: pre-line;
-      text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
     }
 
     .zh.waiting, .zh.skipped {
@@ -239,18 +237,11 @@
       line-height: 1.2;
       color: rgba(255, 255, 255, 0.30);
       font-weight: 400;
-      text-shadow: none;
     }
 
     .zh.pending::after {
       content: " ▍";
       color: var(--accent);
-      animation: blink 0.9s infinite;
-    }
-
-    @keyframes blink {
-      0%, 49% { opacity: 1; }
-      50%, 100% { opacity: 0.15; }
     }
 
     .meta {
@@ -434,7 +425,7 @@
     let cachedViewH = stage.clientHeight || window.innerHeight;
     let cachedPreviewH = 0;
     const ENTRY_GAP_PX = 24;
-    const FRAME_MIN_MS = 40; // ~25 FPS: smooth motion with low WebKit CPU
+    const FRAME_MIN_MS = 66; // ~15 FPS integer-pixel steps: smooth on TV, massive WebKit/Xorg CPU savings
 
     function measureAllHeights() {
       cachedViewH = stage.clientHeight || window.innerHeight;
@@ -446,11 +437,12 @@
 
     function applyRowTransform(row, force = false) {
       if (row.renderTop == null) return;
-      if (!force && row.lastRenderedTop != null && Math.abs(row.renderTop - row.lastRenderedTop) < 0.4) {
+      const px = Math.round(row.renderTop);
+      if (!force && row.lastRenderedTop === px) {
         return;
       }
-      row.lastRenderedTop = row.renderTop;
-      row.el.style.transform = `translate3d(0, ${row.renderTop.toFixed(1)}px, 0)`;
+      row.lastRenderedTop = px;
+      row.el.style.transform = `translate3d(0, ${px}px, 0)`;
     }
 
     function syncStaticScroll() {
@@ -687,7 +679,7 @@
             nextOp = "1";
           } else {
             const ratio = Math.min(1, (postDone - holdMs) / fadeMs);
-            nextOp = (1 - ratio * (1 - MIN_OPACITY)).toFixed(2);
+            nextOp = (Math.round((1 - ratio * (1 - MIN_OPACITY)) * 20) / 20).toFixed(2);
           }
         }
         if (row.lastOp !== nextOp) {
@@ -696,7 +688,7 @@
         }
       }
     }
-    setInterval(updateAgeFade, 400);
+    setInterval(updateAgeFade, 900);
 
     function upsertItem(item, isInitHistory = false, initAgeMs = null) {
       hasSeenSubtitle = true;

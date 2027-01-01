@@ -75,5 +75,9 @@ class Settings:
         return self.root / "models" / "qwen3.5-2b-gguf" / "Qwen3.5-2B-Q4_K_M.gguf"
 
     @property
+    def mt_draft_gguf(self) -> Path:
+        return self.root / "models" / "qwen3.5-0.8b-gguf" / "Qwen3.5-0.8B-Q4_K_M.gguf"
+
+    @property
     def llama_server_bin(self) -> Path:
         return self.root / "bin" / "llama-cpp" / "llama-server"
