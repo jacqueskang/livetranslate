@@ -33,6 +33,7 @@ class PrefsRequest(BaseModel):
     zh_size: int | None = None
     show_src: bool | None = None
     show_meta: bool | None = None
+    auto_scroll: bool | None = None
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             zh_size=req.zh_size,
             show_src=req.show_src,
             show_meta=req.show_meta,
+            auto_scroll=req.auto_scroll,
         )
         return {"ok": True, "prefs": prefs}
 

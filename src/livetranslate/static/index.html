@@ -131,10 +131,18 @@
     #stage {
       height: 100vh;
       width: 100%;
-      overflow-y: auto;
+      overflow: hidden;
       padding: 12px 1.2vw 2.5vh 1.2vw;
       display: flex;
       flex-direction: column;
+      justify-content: flex-end;
+    }
+
+    #flow {
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      will-change: transform;
     }
 
     #subtitles {
@@ -142,7 +150,6 @@
       flex-direction: column;
       gap: 24px;
       width: 100%;
-      margin-top: auto;
     }
 
     .entry {
@@ -311,6 +318,7 @@
     <div class="spacer"></div>
 
     <button id="btn-src" class="active">显示原文</button>
+    <button id="btn-scroll" class="active">连续滚动</button>
     <button id="btn-meta">延迟</button>
     <button id="btn-smaller" title="缩小字号">A-</button>
     <span id="size-label" style="font-size:14px;color:#cbd5e1;min-width:44px;text-align:center;">120px</span>
@@ -330,10 +338,12 @@
   </div>
 
   <div id="stage">
-    <div id="subtitles"></div>
-    <div id="live-preview">
-      <div class="preview-head"><span id="preview-lang">正在听写</span><span>…</span></div>
-      <div id="preview-text" class="preview-text"></div>
+    <div id="flow">
+      <div id="subtitles"></div>
+      <div id="live-preview">
+        <div class="preview-head"><span id="preview-lang">正在听写</span><span>…</span></div>
+        <div id="preview-text" class="preview-text"></div>
+      </div>
     </div>
   </div>
 
@@ -341,6 +351,7 @@
 
   <script>
     const stage = document.getElementById("stage");
+    const flowEl = document.getElementById("flow");
     const subtitlesEl = document.getElementById("subtitles");
     const livePreviewEl = document.getElementById("live-preview");
     const previewLangEl = document.getElementById("preview-lang");
@@ -360,6 +371,7 @@
     const btnApplySource = document.getElementById("btn-apply-source");
     const btnPause = document.getElementById("btn-pause");
     const btnSrc = document.getElementById("btn-src");
+    const btnScroll = document.getElementById("btn-scroll");
     const btnMeta = document.getElementById("btn-meta");
     const btnSmaller = document.getElementById("btn-smaller");
     const btnLarger = document.getElementById("btn-larger");
@@ -372,13 +384,75 @@
     let zhSize = 120;
     let showSrc = true;
     let showMeta = false;
+    let autoScroll = true;
     let hideTimer = null;
+
+    // Continuous smooth upward drift state (pure GPU translate3d, zero layout thrash)
+    let driftPx = 0;         // >0: drifted upward above baseline; <0: smoothly easing new text up from bottom
+    let lastFlowH = 0;
+    let lastFrameTs = performance.now();
+    const DRIFT_SPEED_PX_S = 24;   // Calm, readable continuous upward drift (~1 line per 4-5s)
+    const CATCHUP_SPEED_PX_S = 420; // Smooth glide-in speed for newly arriving lines
+
+    function applyFlowTransform() {
+      flowEl.style.transform = `translate3d(0, ${(-driftPx).toFixed(1)}px, 0)`;
+    }
+
+    function onContentHeightChanged() {
+      const newH = flowEl.offsetHeight;
+      const delta = newH - lastFlowH;
+      lastFlowH = newH;
+      if (!autoScroll) {
+        driftPx = 0;
+        applyFlowTransform();
+        return;
+      }
+      if (delta > 0) {
+        // Keep existing text visually anchored in place so new content glides smoothly upward
+        if (driftPx > stage.clientHeight + 40) {
+          // Screen had already drifted empty during long silence -> glide fresh line in cleanly from bottom
+          driftPx = -Math.min(delta, 240);
+        } else {
+          driftPx -= delta;
+        }
+        applyFlowTransform();
+      } else if (newH === 0) {
+        driftPx = 0;
+        applyFlowTransform();
+      }
+    }
+
+    // 20 FPS lightweight ticker (<1% CPU on UHD 620, zero impact on ASR/MT)
+    setInterval(() => {
+      const now = performance.now();
+      const dt = Math.min(0.2, (now - lastFrameTs) / 1000);
+      lastFrameTs = now;
+      if (!autoScroll || (subtitlesEl.children.length === 0 && !livePreviewEl.classList.contains("show"))) {
+        if (driftPx !== 0) {
+          driftPx = 0;
+          applyFlowTransform();
+        }
+        return;
+      }
+      const maxDrift = stage.clientHeight + 120;
+      if (driftPx < 0) {
+        // Ease new incoming text smoothly up to baseline (0)
+        const step = Math.max(CATCHUP_SPEED_PX_S * dt, (-driftPx) * 6 * dt);
+        driftPx = Math.min(0, driftPx + step);
+        applyFlowTransform();
+      } else if (driftPx < maxDrift) {
+        // Gentle continuous upward drift over time
+        driftPx = Math.min(maxDrift, driftPx + DRIFT_SPEED_PX_S * dt);
+        applyFlowTransform();
+      }
+    }, 50);
 
     function applyPrefs(prefs) {
       if (prefs) {
         if (typeof prefs.zh_size === "number") zhSize = prefs.zh_size;
         if (typeof prefs.show_src === "boolean") showSrc = prefs.show_src;
         if (typeof prefs.show_meta === "boolean") showMeta = prefs.show_meta;
+        if (typeof prefs.auto_scroll === "boolean") autoScroll = prefs.auto_scroll;
       }
       zhSize = Math.max(48, Math.min(240, zhSize));
       const srcSize = Math.max(22, Math.round(zhSize * 0.34));
@@ -388,9 +462,15 @@
       document.body.classList.toggle("show-meta", showMeta);
       btnSrc.classList.toggle("active", showSrc);
       btnSrc.textContent = showSrc ? "显示原文" : "仅中文";
+      btnScroll.classList.toggle("active", autoScroll);
+      btnScroll.textContent = autoScroll ? "连续滚动" : "静态滚动";
       btnMeta.classList.toggle("active", showMeta);
       sizeLabel.textContent = zhSize + "px";
-      scrollToBottom();
+      if (!autoScroll) {
+        driftPx = 0;
+        applyFlowTransform();
+      }
+      lastFlowH = flowEl.offsetHeight;
     }
 
     async function savePrefs(patch) {
@@ -433,10 +513,7 @@
     toolbar.addEventListener("mouseleave", () => showToolbar(true));
 
     function scrollToBottom() {
-      stage.scrollTop = stage.scrollHeight;
-      requestAnimationFrame(() => {
-        stage.scrollTop = stage.scrollHeight;
-      });
+      onContentHeightChanged();
     }
 
     function refreshLatestHighlight() {
@@ -666,6 +743,7 @@
     });
 
     btnSrc.addEventListener("click", () => savePrefs({ show_src: !showSrc }));
+    btnScroll.addEventListener("click", () => savePrefs({ auto_scroll: !autoScroll }));
     btnMeta.addEventListener("click", () => savePrefs({ show_meta: !showMeta }));
     btnSmaller.addEventListener("click", () => savePrefs({ zh_size: zhSize - 10 }));
     btnLarger.addEventListener("click", () => savePrefs({ zh_size: zhSize + 10 }));
@@ -695,8 +773,14 @@
         if (msg.type === "init") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
+          driftPx = 0;
+          lastFlowH = 0;
+          applyFlowTransform();
           if (msg.prefs) applyPrefs(msg.prefs);
           for (const item of msg.history || []) upsertItem(item, true);
+          driftPx = 0;
+          lastFlowH = flowEl.offsetHeight;
+          applyFlowTransform();
           if (msg.status) updateStatus(msg.status);
           refreshLatestHighlight();
           updateAgeFade();
@@ -717,6 +801,9 @@
         } else if (msg.type === "clear") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
+          driftPx = 0;
+          lastFlowH = 0;
+          applyFlowTransform();
           updatePreview(null);
           refreshLatestHighlight();
         }

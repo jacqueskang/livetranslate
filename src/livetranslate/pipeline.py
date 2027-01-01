@@ -72,7 +72,7 @@ class LiveTranslatePipeline:
         self.prefs: dict[str, Any] = self._load_prefs()
 
     def _load_prefs(self) -> dict[str, Any]:
-        defaults: dict[str, Any] = {"zh_size": 120, "show_src": True, "show_meta": False}
+        defaults: dict[str, Any] = {"zh_size": 120, "show_src": True, "show_meta": False, "auto_scroll": True}
         try:
             if self._prefs_path.exists():
                 saved = json.loads(self._prefs_path.read_text(encoding="utf-8"))
@@ -83,6 +83,8 @@ class LiveTranslatePipeline:
                         defaults["show_src"] = saved["show_src"]
                     if isinstance(saved.get("show_meta"), bool):
                         defaults["show_meta"] = saved["show_meta"]
+                    if isinstance(saved.get("auto_scroll"), bool):
+                        defaults["auto_scroll"] = saved["auto_scroll"]
         except Exception as exc:
             log.warning("Failed to load UI prefs from %s: %s", self._prefs_path, exc)
         return defaults
@@ -99,6 +101,7 @@ class LiveTranslatePipeline:
         zh_size: int | None = None,
         show_src: bool | None = None,
         show_meta: bool | None = None,
+        auto_scroll: bool | None = None,
     ) -> dict[str, Any]:
         self._last_activity_mono = time.monotonic()
         if zh_size is not None:
@@ -107,6 +110,8 @@ class LiveTranslatePipeline:
             self.prefs["show_src"] = bool(show_src)
         if show_meta is not None:
             self.prefs["show_meta"] = bool(show_meta)
+        if auto_scroll is not None:
+            self.prefs["auto_scroll"] = bool(auto_scroll)
         self._save_prefs()
         await self._broadcast({"type": "prefs", "prefs": dict(self.prefs)})
         return dict(self.prefs)
