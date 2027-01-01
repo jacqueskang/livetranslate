@@ -387,70 +387,80 @@
     let autoScroll = true;
     let hideTimer = null;
 
-    // Smooth 60 FPS monotonic upward camera (top-anchored #flow -> mathematically impossible to jump down)
+    // Smooth monotonic upward camera (top-anchored #flow -> mathematically impossible to jump down)
+    // Throttled to ~25 FPS with cached layout bounds to avoid WebKit software-compositor CPU burn
     let cameraY = 0;
     let targetY = 0;
+    let lastRenderedY = -1;
     let lastFrameTs = performance.now();
+    let cachedViewH = stage.clientHeight || window.innerHeight;
+    let cachedBottomY = 0;
     const DRIFT_SPEED_PX_S = 22;   // Calm, readable continuous upward drift
+    const FRAME_MIN_MS = 40;       // ~25 FPS: silky smooth for 22px/s drift, ~5x lower WebKit CPU
 
-    function applyCamera() {
-      flowEl.style.transform = `translate3d(0, ${(-cameraY).toFixed(2)}px, 0)`;
+    function applyCamera(force = false) {
+      if (!force && Math.abs(cameraY - lastRenderedY) < 0.4) return;
+      lastRenderedY = cameraY;
+      flowEl.style.transform = `translate3d(0, ${(-cameraY).toFixed(1)}px, 0)`;
     }
 
     let prevBottomY = 0;
 
     function syncCameraTarget(snap = false) {
-      const viewH = stage.clientHeight;
-      const contentBottomY = flowEl.offsetHeight;
-      const minY = Math.max(0, contentBottomY - viewH);
+      cachedViewH = stage.clientHeight || window.innerHeight;
+      cachedBottomY = flowEl.offsetHeight;
+      const minY = Math.max(0, cachedBottomY - cachedViewH);
       if (snap || !autoScroll) {
         targetY = minY;
         cameraY = minY;
-        prevBottomY = contentBottomY;
-        applyCamera();
+        prevBottomY = cachedBottomY;
+        applyCamera(true);
         return;
       }
       // If all previous text had already drifted completely off the top (pure black screen),
       // glide the fresh line smoothly in from the bottom edge.
-      if (prevBottomY > 0 && cameraY >= prevBottomY && contentBottomY > prevBottomY) {
+      if (prevBottomY > 0 && cameraY >= prevBottomY && cachedBottomY > prevBottomY) {
         targetY = minY;
         cameraY = Math.max(0, minY - 120);
-        prevBottomY = contentBottomY;
-        applyCamera();
+        prevBottomY = cachedBottomY;
+        applyCamera(true);
         return;
       }
-      prevBottomY = contentBottomY;
+      prevBottomY = cachedBottomY;
       // Monotonic: new content can only advance targetY forward (upward), never backward
       if (minY > targetY) {
         targetY = minY;
       }
     }
 
+    window.addEventListener("resize", () => syncCameraTarget(false));
+
     function animationLoop(now) {
-      const dt = Math.min(0.05, Math.max(0, (now - lastFrameTs) / 1000));
-      lastFrameTs = now;
+      const elapsedMs = now - lastFrameTs;
+      if (elapsedMs >= FRAME_MIN_MS) {
+        const dt = Math.min(0.12, Math.max(0, elapsedMs / 1000));
+        lastFrameTs = now;
 
-      const hasContent = subtitlesEl.children.length > 0 || livePreviewEl.classList.contains("show");
-      if (autoScroll && hasContent) {
-        const viewH = stage.clientHeight;
-        const contentBottomY = flowEl.offsetHeight;
-        const minY = Math.max(0, contentBottomY - viewH);
-        const maxDriftY = contentBottomY + 60; // Let finished lines drift cleanly off top on long silence
+        const hasContent = subtitlesEl.children.length > 0 || livePreviewEl.classList.contains("show");
+        if (autoScroll && hasContent) {
+          const minY = Math.max(0, cachedBottomY - cachedViewH);
+          const maxDriftY = cachedBottomY + 60; // Let finished lines drift cleanly off top on long silence
 
-        if (minY > targetY) {
-          targetY = minY;
-        } else if (targetY < maxDriftY) {
-          targetY = Math.min(maxDriftY, targetY + DRIFT_SPEED_PX_S * dt);
-        }
+          if (minY > targetY) {
+            targetY = minY;
+          } else if (targetY < maxDriftY) {
+            targetY = Math.min(maxDriftY, targetY + DRIFT_SPEED_PX_S * dt);
+          }
 
-        // Exponential damping: silky catch-up on line wraps, ultra-smooth steady drift
-        const diff = targetY - cameraY;
-        if (diff > 0.15) {
-          cameraY += diff * (1 - Math.exp(-7.5 * dt));
-          applyCamera();
-        } else if (diff > 0) {
-          cameraY = targetY;
-          applyCamera();
+          // Exponential damping: silky catch-up on line wraps, ultra-smooth steady drift
+          const diff = targetY - cameraY;
+          if (diff > 0.35) {
+            cameraY += diff * (1 - Math.exp(-7.5 * dt));
+            applyCamera();
+          } else if (diff > 0) {
+            cameraY = targetY;
+            applyCamera();
+          }
         }
       }
       requestAnimationFrame(animationLoop);
@@ -564,17 +574,21 @@
       const FADE_MS = 15000;  // Smoothly fade from 1.0 -> 0.25 over the next 15s (3s..18s)
       const MIN_OPACITY = 0.25;
       for (const row of domMap.values()) {
+        let nextOp;
         if (!row.done || row.completedAt == null) {
-          row.el.style.opacity = "1";
-          continue;
-        }
-        const age = now - row.completedAt;
-        if (age <= HOLD_MS) {
-          row.el.style.opacity = "1";
+          nextOp = "1";
         } else {
-          const ratio = Math.min(1, (age - HOLD_MS) / FADE_MS);
-          const op = 1 - ratio * (1 - MIN_OPACITY);
-          row.el.style.opacity = op.toFixed(3);
+          const age = now - row.completedAt;
+          if (age <= HOLD_MS) {
+            nextOp = "1";
+          } else {
+            const ratio = Math.min(1, (age - HOLD_MS) / FADE_MS);
+            nextOp = (1 - ratio * (1 - MIN_OPACITY)).toFixed(2);
+          }
+        }
+        if (row.lastOp !== nextOp) {
+          row.lastOp = nextOp;
+          row.el.style.opacity = nextOp;
         }
       }
     }
@@ -605,7 +619,7 @@
         subtitlesEl.appendChild(el);
         row = { el, srcRow, langBadge, srcEl, zhEl, metaEl, done: false, completedAt: null };
         domMap.set(item.id, row);
-        while (subtitlesEl.children.length > 80) {
+        while (subtitlesEl.children.length > 18) {
           const oldest = subtitlesEl.firstChild;
           if (!oldest) break;
           const removedH = oldest.offsetHeight + 24;
@@ -616,7 +630,8 @@
           // Compensate camera by removed top height so visible lines don't shift by a single pixel
           cameraY = Math.max(0, cameraY - removedH);
           targetY = Math.max(0, targetY - removedH);
-          applyCamera();
+          prevBottomY = Math.max(0, prevBottomY - removedH);
+          applyCamera(true);
         }
       }
 
@@ -790,7 +805,9 @@
           domMap.clear();
           cameraY = 0;
           targetY = 0;
-          applyCamera();
+          prevBottomY = 0;
+          cachedBottomY = 0;
+          applyCamera(true);
           if (msg.prefs) applyPrefs(msg.prefs);
           for (const item of msg.history || []) upsertItem(item, true);
           syncCameraTarget(true);
@@ -816,7 +833,9 @@
           domMap.clear();
           cameraY = 0;
           targetY = 0;
-          applyCamera();
+          prevBottomY = 0;
+          cachedBottomY = 0;
+          applyCamera(true);
           updatePreview(null);
           refreshLatestHighlight();
         }

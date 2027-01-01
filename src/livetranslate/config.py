@@ -33,13 +33,13 @@ class Settings:
     # llama-server settings
     llama_host: str = "127.0.0.1"
     llama_port: int = 18080
-    llama_ctx_size: int = 2048
+    llama_ctx_size: int = 512
     mt_temperature: float = 0.2
     mt_max_tokens: int = 180
     mt_model_path: Path | None = None
 
     # Subtitle buffer & latest-first queue
-    max_history: int = 80
+    max_history: int = 24
     max_mt_queue: int = 2
     mt_max_age_s: float = 10.0
 
