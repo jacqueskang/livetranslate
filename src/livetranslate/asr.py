@@ -322,7 +322,7 @@ class VadAsrEngine:
                 self._speech_rms_ema = rms
             elif rms >= self._speech_rms_ema * 0.45:
                 self._speech_rms_ema = 0.90 * self._speech_rms_ema + 0.10 * rms
-            if self._speech_rms_ema > 0.0 and rms < self._speech_rms_ema * 0.50:
+            if self._speech_rms_ema > 0.0 and rms < self._speech_rms_ema * 0.35:
                 self._low_energy_streak += 1
             else:
                 self._low_energy_streak = 0

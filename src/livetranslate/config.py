@@ -27,7 +27,7 @@ class Settings:
     vad_threshold: float = 0.35
     vad_min_silence_s: float = 0.28
     vad_min_speech_s: float = 0.20
-    vad_soft_max_speech_s: float = 3.8
+    vad_soft_max_speech_s: float = 4.8
     vad_max_speech_s: float = 6.2
 
     # llama-server settings
