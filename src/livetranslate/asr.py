@@ -70,6 +70,10 @@ class VadAsrEngine:
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self._last_lang: str = "fr"
+        self._speech_chunks: int = 0
+        self._max_speech_chunks: int = max(
+            1, int(settings.vad_max_speech_s * settings.sample_rate / settings.vad_window_size)
+        )
         t0 = time.perf_counter()
 
         if not settings.vad_model.exists():
@@ -152,22 +156,26 @@ class VadAsrEngine:
         while not self._vad.empty():
             self._vad.pop()
         self._vad.reset()
+        self._speech_chunks = 0
 
     def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
         if self._lid is None:
             return self._last_lang, 0.0
-        # Very short interjections (<0.65s) can mislead LID; stick with previous confident language
-        if dur_s < 0.65:
+        # Very short interjections (<0.8s) can mislead LID; stick with previous confident language
+        if dur_s < 0.8:
             return self._last_lang, 0.0
         t0 = time.perf_counter()
         stream = self._lid.create_stream()
         stream.accept_waveform(self.settings.sample_rate, samples)
         lang = (self._lid.compute(stream) or "").strip().lower()
         lid_ms = (time.perf_counter() - t0) * 1000.0
-        if lang:
-            self._last_lang = lang
-        else:
-            lang = self._last_lang
+        # Ignore rare out-of-scope LID blips (e.g., Tagalog on noisy French TV)
+        if lang not in LANG_LABELS:
+            return self._last_lang, lid_ms
+        # Require at least 1.1s before switching across EU <-> CJK families on noisy TV audio
+        if dur_s < 1.1 and (lang in SENSE_VOICE_LANGS) != (self._last_lang in SENSE_VOICE_LANGS):
+            return self._last_lang, lid_ms
+        self._last_lang = lang
         return lang, lid_ms
 
     def _decode_samples(self, samples: np.ndarray) -> AsrSegment | None:
@@ -225,9 +233,28 @@ class VadAsrEngine:
     def accept_chunk(self, chunk: np.ndarray) -> list[AsrSegment]:
         """Feed one VAD window (512 float32 samples) and return any finished ASR segments."""
         self._vad.accept_waveform(chunk)
-        return self._drain_vad()
+        if self._vad.is_speech_detected():
+            self._speech_chunks += 1
+        else:
+            self._speech_chunks = 0
+
+        out = self._drain_vad()
+        if out:
+            self._speech_chunks = 0
+            return out
+
+        # Enforce a TRUE hard max segment duration: sherpa-onnx's max_speech_duration
+        # only raises its internal threshold and can hoard 30-90s on continuous TV news.
+        if self._speech_chunks >= self._max_speech_chunks:
+            self._vad.flush()
+            out = self._drain_vad()
+            self._vad.reset()
+            self._speech_chunks = 0
+            return out
+        return out
 
     def flush(self) -> list[AsrSegment]:
         """Flush buffered speech at end of stream."""
         self._vad.flush()
+        self._speech_chunks = 0
         return self._drain_vad()

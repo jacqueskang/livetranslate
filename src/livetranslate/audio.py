@@ -81,15 +81,39 @@ def list_sample_files(root: Path) -> list[dict[str, str]]:
     return results
 
 
+def ensure_alsa_capture_gain(dev: str) -> None:
+    """Boost ALSA capture/Mic Boost on startup if the mic preamp defaulted to 0 dB."""
+    m = re.search(r"(\d+)", dev)
+    if not m:
+        return
+    card = m.group(1)
+    try:
+        out = subprocess.run(
+            ["amixer", "-c", card, "sget", "Mic Boost"],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            check=False,
+        )
+        if out.returncode == 0 and "[0%]" in out.stdout:
+            subprocess.run(["amixer", "-c", card, "sset", "Mic Boost", "2"], capture_output=True, timeout=3, check=False)
+            subprocess.run(["amixer", "-c", card, "sset", "Capture", "85%", "cap"], capture_output=True, timeout=3, check=False)
+            log.info("Auto-boosted ALSA card %s: Mic Boost=2 (+20dB), Capture=85%%", card)
+    except Exception as exc:
+        log.debug("Skipping ALSA auto-boost on card %s: %s", card, exc)
+
+
 def build_ffmpeg_cmd(source: str, sample_rate: int = 16000, loop_file: bool = False) -> list[str]:
     """Build an ffmpeg command that outputs mono 16kHz s16le PCM to stdout."""
     base = ["ffmpeg", "-hide_banner", "-loglevel", "error"]
     if source.startswith("alsa:"):
         dev = source.removeprefix("alsa:").strip() or "default"
+        ensure_alsa_capture_gain(dev)
         return [
             *base,
             "-f", "alsa",
             "-i", dev,
+            "-af", "highpass=f=100",
             "-ac", "1",
             "-ar", str(sample_rate),
             "-f", "s16le",
