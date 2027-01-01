@@ -62,8 +62,8 @@ class VadAsrEngine:
         self._low_energy_streak: int = 0
         self._active_chunks: list[np.ndarray] = []
         self._overlap_chunks: int = max(1, int(0.35 * settings.sample_rate / settings.vad_window_size))
-        self._preview_min_chunks: int = max(1, int(1.3 * settings.sample_rate / settings.vad_window_size))
-        self._preview_interval_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
+        self._preview_min_chunks: int = max(1, int(2.2 * settings.sample_rate / settings.vad_window_size))
+        self._preview_interval_chunks: int = max(1, int(2.2 * settings.sample_rate / settings.vad_window_size))
         self._last_preview_at_chunks: int = 0
         self._soft_max_chunks: int = max(
             1, int(settings.vad_soft_max_speech_s * settings.sample_rate / settings.vad_window_size)

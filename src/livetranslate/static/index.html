@@ -205,10 +205,10 @@
       text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
     }
 
-    .zh.waiting {
-      font-size: 36px;
+    .zh.waiting, .zh.skipped {
+      font-size: 32px;
       line-height: 1.2;
-      color: rgba(255, 255, 255, 0.32);
+      color: rgba(255, 255, 255, 0.30);
       font-weight: 400;
       text-shadow: none;
     }
@@ -514,6 +514,7 @@
       const hasZh = Boolean(item.zh);
       row.zhEl.textContent = hasZh ? item.zh : (item.done ? "" : "…");
       row.zhEl.classList.toggle("waiting", !hasZh && !item.done);
+      row.zhEl.classList.toggle("skipped", Boolean(item.skipped));
       row.zhEl.classList.toggle("pending", hasZh && !item.done);
 
       const parts = [item.ts || ""];

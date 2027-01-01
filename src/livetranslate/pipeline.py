@@ -35,6 +35,7 @@ class SubtitleItem:
     ttft_ms: float = 0.0
     mt_ms: float = 0.0
     done: bool = False
+    skipped: bool = False
 
 
 class LiveTranslatePipeline:
@@ -50,7 +51,7 @@ class LiveTranslatePipeline:
         self._next_id = 1
 
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
-        self._mt_queue: asyncio.Queue[SubtitleItem] = asyncio.Queue(maxsize=settings.max_mt_queue)
+        self._mt_queue: asyncio.Queue[tuple[SubtitleItem, float]] = asyncio.Queue(maxsize=settings.max_mt_queue)
 
         self._audio_task: asyncio.Task[None] | None = None
         self._mt_task: asyncio.Task[None] | None = None
@@ -352,17 +353,19 @@ class LiveTranslatePipeline:
             if not seg.needs_translation:
                 continue
 
-            # Enqueue for MT; drop oldest pending if queue is saturated to stay real-time
+            # Latest-first queue: if full, drop the oldest pending item so newest speech is prioritized
             if self._mt_queue.full():
                 try:
-                    dropped = self._mt_queue.get_nowait()
-                    dropped.zh = "（语速过快，已跳过）"
+                    dropped, _ = self._mt_queue.get_nowait()
+                    dropped.zh = "（已略过）"
+                    dropped.skipped = True
                     dropped.done = True
+                    log.info("[MT  #%d] Skipped (queue full, prioritizing latest)", dropped.id)
                     await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
                     self._mt_queue.task_done()
                 except asyncio.QueueEmpty:
                     pass
-            await self._mt_queue.put(item)
+            await self._mt_queue.put((item, time.monotonic()))
 
     async def _audio_worker(self, source: str, loop_file: bool) -> None:
         assert self.asr is not None
@@ -436,7 +439,17 @@ class LiveTranslatePipeline:
 
     async def _mt_worker(self) -> None:
         while True:
-            item = await self._mt_queue.get()
+            item, enqueued_mono = await self._mt_queue.get()
+            age_s = time.monotonic() - enqueued_mono
+            if age_s > self.settings.mt_max_age_s:
+                item.zh = "（已略过）"
+                item.skipped = True
+                item.done = True
+                log.info("[MT  #%d] Skipped stale utterance (age=%.1fs > %.1fs)", item.id, age_s, self.settings.mt_max_age_s)
+                await self._broadcast({"type": "mt_done", "item": asdict(item)})
+                self._mt_queue.task_done()
+                continue
+
             t0 = time.perf_counter()
             ttft_ms = 0.0
             parts: list[str] = []

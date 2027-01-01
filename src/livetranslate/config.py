@@ -37,9 +37,10 @@ class Settings:
     mt_max_tokens: int = 180
     mt_model_path: Path | None = None
 
-    # Subtitle buffer & queue
+    # Subtitle buffer & latest-first queue
     max_history: int = 80
-    max_mt_queue: int = 4
+    max_mt_queue: int = 2
+    mt_max_age_s: float = 10.0
 
     # Initial audio source: "idle", "alsa:<device>", "file:<path>", or "auto"
     initial_source: str = "auto"
