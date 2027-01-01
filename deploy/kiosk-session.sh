@@ -22,7 +22,7 @@ exec su -s /bin/bash "$KIOSK_USER" -c "
   sleep 0.5
   while xset q >/dev/null 2>&1; do
     for _ in \$(seq 1 60); do
-      curl -fsS --max-time 1 '$URL/api/status' >/dev/null 2>&1 && break
+      curl -fsS --max-time 1 '$URL/api/health' >/dev/null 2>&1 && break
       sleep 0.5
     done
     surf -b '$URL' || true

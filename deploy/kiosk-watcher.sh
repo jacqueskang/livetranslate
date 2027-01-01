@@ -14,7 +14,7 @@ has_display() {
 
 wait_for_server() {
   for _ in $(seq 1 60); do
-    if curl -fsS --max-time 1 "$URL/api/status" >/dev/null 2>&1; then
+    if curl -fsS --max-time 1 "$URL/api/health" >/dev/null 2>&1; then
       return 0
     fi
     sleep 0.5
@@ -24,7 +24,7 @@ wait_for_server() {
 
 get_idle_seconds() {
   local json val
-  json="$(curl -fsS --max-time 1 "$URL/api/status" 2>/dev/null || true)"
+  json="$(curl -fsS --max-time 1 "$URL/api/health" 2>/dev/null || true)"
   val="$(echo "$json" | grep -oE '"idle_seconds":[0-9]+' | head -n 1 | cut -d: -f2 || true)"
   echo "${val:-0}"
 }

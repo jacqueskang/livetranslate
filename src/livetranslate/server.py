@@ -55,14 +55,20 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def index() -> FileResponse:
         return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/health")
+    async def api_health() -> dict[str, Any]:
+        return pipeline.status_dict()
+
     @app.get("/api/status")
     async def api_status() -> dict[str, Any]:
-        devices = [asdict(d) for d in list_alsa_capture_devices()]
-        samples = list_sample_files(cfg.root)
+        devices_raw, samples = await asyncio.gather(
+            asyncio.to_thread(list_alsa_capture_devices),
+            asyncio.to_thread(list_sample_files, cfg.root),
+        )
         return {
             "status": pipeline.status_dict(),
             "prefs": dict(pipeline.prefs),
-            "devices": devices,
+            "devices": [asdict(d) for d in devices_raw],
             "samples": samples,
         }
 

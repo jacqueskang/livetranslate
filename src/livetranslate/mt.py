@@ -23,55 +23,64 @@ class HyMtTranslator:
         self._proc: subprocess.Popen | None = None
         self._client: httpx.AsyncClient | None = None
         self._base_url = f"http://{settings.llama_host}:{settings.llama_port}"
+        self._start_lock = asyncio.Lock()
+        self._atexit_registered = False
 
     async def start(self) -> None:
-        if self._proc is not None and self._proc.poll() is None:
-            return
+        async with self._start_lock:
+            if self._proc is not None and self._proc.poll() is None:
+                return
 
-        if not self.settings.llama_server_bin.exists():
-            raise FileNotFoundError(f"llama-server binary not found: {self.settings.llama_server_bin}")
-        if not self.settings.hymt_gguf.exists():
-            raise FileNotFoundError(f"HY-MT GGUF model not found: {self.settings.hymt_gguf}")
+            if not self.settings.llama_server_bin.exists():
+                raise FileNotFoundError(f"llama-server binary not found: {self.settings.llama_server_bin}")
+            if not self.settings.hymt_gguf.exists():
+                raise FileNotFoundError(f"HY-MT GGUF model not found: {self.settings.hymt_gguf}")
 
-        cmd = [
-            str(self.settings.llama_server_bin),
-            "-m", str(self.settings.hymt_gguf),
-            "--host", self.settings.llama_host,
-            "--port", str(self.settings.llama_port),
-            "-t", str(self.settings.mt_threads),
-            "-tb", str(self.settings.mt_threads),
-            "-c", str(self.settings.llama_ctx_size),
-            "--no-warmup",
-            "--log-disable",
-        ]
-        log.info("Starting llama-server: %s", " ".join(cmd))
-        t0 = time.perf_counter()
-        self._proc = subprocess.Popen(
-            cmd,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        atexit.register(self._terminate_sync)
+            if self._client is not None:
+                await self._client.aclose()
+                self._client = None
 
-        self._client = httpx.AsyncClient(base_url=self._base_url, timeout=httpx.Timeout(60.0, connect=5.0))
+            cmd = [
+                str(self.settings.llama_server_bin),
+                "-m", str(self.settings.hymt_gguf),
+                "--host", self.settings.llama_host,
+                "--port", str(self.settings.llama_port),
+                "-t", str(self.settings.mt_threads),
+                "-tb", str(self.settings.mt_threads),
+                "-c", str(self.settings.llama_ctx_size),
+                "--no-warmup",
+                "--log-disable",
+            ]
+            log.info("Starting llama-server: %s", " ".join(cmd))
+            t0 = time.perf_counter()
+            self._proc = subprocess.Popen(
+                cmd,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            if not self._atexit_registered:
+                atexit.register(self._terminate_sync)
+                self._atexit_registered = True
 
-        deadline = t0 + 60.0
-        while time.perf_counter() < deadline:
-            if self._proc.poll() is not None:
-                raise RuntimeError(f"llama-server exited early with code {self._proc.returncode}")
-            try:
-                resp = await self._client.get("/health", timeout=1.0)
-                if resp.status_code == 200:
-                    log.info("llama-server ready in %.2fs", time.perf_counter() - t0)
-                    # Warm up KV prefix cache once
-                    async for _ in self.translate_stream("Bonjour."):
-                        pass
-                    return
-            except Exception:
-                pass
-            await asyncio.sleep(0.2)
-        await self.stop()
-        raise TimeoutError("Timed out waiting for llama-server /health")
+            self._client = httpx.AsyncClient(base_url=self._base_url, timeout=httpx.Timeout(60.0, connect=5.0))
+
+            deadline = t0 + 60.0
+            while time.perf_counter() < deadline:
+                if self._proc.poll() is not None:
+                    raise RuntimeError(f"llama-server exited early with code {self._proc.returncode}")
+                try:
+                    resp = await self._client.get("/health", timeout=1.0)
+                    if resp.status_code == 200:
+                        log.info("llama-server ready in %.2fs", time.perf_counter() - t0)
+                        # Warm up KV prefix cache once
+                        async for _ in self._stream_once("Bonjour."):
+                            pass
+                        return
+                except Exception:
+                    pass
+                await asyncio.sleep(0.2)
+            await self.stop()
+            raise TimeoutError("Timed out waiting for llama-server /health")
 
     def _terminate_sync(self) -> None:
         if self._proc is not None and self._proc.poll() is None:
@@ -96,7 +105,14 @@ class HyMtTranslator:
         self._proc = None
 
     async def translate_stream(self, text: str) -> AsyncIterator[str]:
-        """Yield incremental Simplified Chinese chunks from HY-MT1.5-1.8B."""
+        """Yield incremental Simplified Chinese chunks from HY-MT1.5-1.8B (auto-restarts if crashed)."""
+        if self._proc is None or self._proc.poll() is not None or self._client is None:
+            log.warning("llama-server not running; restarting automatically...")
+            await self.start()
+        async for chunk in self._stream_once(text):
+            yield chunk
+
+    async def _stream_once(self, text: str) -> AsyncIterator[str]:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 

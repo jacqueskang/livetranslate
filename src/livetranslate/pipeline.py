@@ -47,7 +47,6 @@ class LiveTranslatePipeline:
         self._asr_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="asr")
 
         self._history: deque[SubtitleItem] = deque(maxlen=settings.max_history)
-        self._items_by_id: dict[int, SubtitleItem] = {}
         self._next_id = 1
 
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -184,12 +183,14 @@ class LiveTranslatePipeline:
     async def clear_history(self) -> None:
         self._last_activity_mono = time.monotonic()
         self._history.clear()
-        self._items_by_id.clear()
         await self._broadcast({"type": "clear"})
 
     async def set_paused(self, paused: bool) -> None:
         self._last_activity_mono = time.monotonic()
         self.paused = paused
+        if self.asr is not None:
+            loop = asyncio.get_running_loop()
+            await loop.run_in_executor(self._asr_executor, self.asr.reset)
         if self.source != "idle" and self.state in ("listening", "paused"):
             self.state = "paused" if paused else "listening"
         await self._broadcast_status()
@@ -263,16 +264,26 @@ class LiveTranslatePipeline:
         await self._start_audio_stream(source, loop_file=loop_file)
 
     async def _auto_watch_worker(self) -> None:
-        """Poll for USB/ALSA capture devices and auto-attach / auto-recover in plug-and-play mode."""
+        """Poll for USB/ALSA capture devices and auto-attach / upgrade / recover in plug-and-play mode."""
         while self.auto_mode:
             await asyncio.sleep(3.0)
             if not self.auto_mode:
                 break
-            running = self._audio_task is not None and not self._audio_task.done()
-            if running:
-                continue
             devices = await asyncio.to_thread(list_alsa_capture_devices)
             picked = pick_preferred_alsa_device(devices)
+            running = self._audio_task is not None and not self._audio_task.done()
+
+            if running:
+                # If currently on built-in card 0 and an external USB audio device is plugged in, auto-upgrade!
+                if (
+                    picked is not None
+                    and self.source.startswith("alsa:plughw:0,")
+                    and f"alsa:{picked.id}" != self.source
+                ):
+                    log.info("Hot-plug detected preferred external device %s (%s); switching from %s", picked.id, picked.label, self.source)
+                    await self._start_audio_stream(f"alsa:{picked.id}", loop_file=False)
+                continue
+
             if picked is not None:
                 log.info("Hot-plug detected ALSA device: %s (%s)", picked.id, picked.label)
                 await self._start_audio_stream(f"alsa:{picked.id}", loop_file=False)
@@ -319,10 +330,6 @@ class LiveTranslatePipeline:
 
             self._next_id += 1
             self._history.append(item)
-            self._items_by_id[item.id] = item
-            if len(self._items_by_id) > self.settings.max_history * 2:
-                valid = {it.id for it in self._history}
-                self._items_by_id = {k: v for k, v in self._items_by_id.items() if k in valid}
 
             log.info(
                 "[ASR #%d | %s | %.2fs -> LID %.0fms + ASR %.0fms%s] %s",
