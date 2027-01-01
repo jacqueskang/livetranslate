@@ -16,7 +16,7 @@ log = logging.getLogger("livetranslate.mt")
 
 
 class HyMtTranslator:
-    """Managed llama-server wrapper for Tencent HY-MT1.5-1.8B Q4_K_M streaming translation."""
+    """Managed llama-server wrapper for local GGUF streaming translation (default: Qwen3.5-2B Q4_K_M, Apache 2.0)."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -33,8 +33,8 @@ class HyMtTranslator:
 
             if not self.settings.llama_server_bin.exists():
                 raise FileNotFoundError(f"llama-server binary not found: {self.settings.llama_server_bin}")
-            if not self.settings.hymt_gguf.exists():
-                raise FileNotFoundError(f"HY-MT GGUF model not found: {self.settings.hymt_gguf}")
+            if not self.settings.mt_gguf.exists():
+                raise FileNotFoundError(f"MT GGUF model not found: {self.settings.mt_gguf}")
 
             if self._client is not None:
                 await self._client.aclose()
@@ -42,12 +42,13 @@ class HyMtTranslator:
 
             cmd = [
                 str(self.settings.llama_server_bin),
-                "-m", str(self.settings.hymt_gguf),
+                "-m", str(self.settings.mt_gguf),
                 "--host", self.settings.llama_host,
                 "--port", str(self.settings.llama_port),
                 "-t", str(self.settings.mt_threads),
                 "-tb", str(self.settings.mt_threads),
                 "-c", str(self.settings.llama_ctx_size),
+                "--reasoning-budget", "0",
                 "--no-warmup",
                 "--log-disable",
             ]
@@ -116,7 +117,7 @@ class HyMtTranslator:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 
-        prompt = f"将以下文本翻译为中文，注意只需要输出翻译后的结果，不要额外解释：\n\n{text}"
+        prompt = f"将以下文本翻译为简体中文，只输出翻译结果，不要解释：\n\n{text}"
         payload = {
             "messages": [{"role": "user", "content": prompt}],
             "temperature": self.settings.mt_temperature,
@@ -126,6 +127,7 @@ class HyMtTranslator:
             "max_tokens": self.settings.mt_max_tokens,
             "stream": True,
             "cache_prompt": True,
+            "chat_template_kwargs": {"enable_thinking": False},
         }
 
         async with self._client.stream("POST", "/v1/chat/completions", json=payload) as resp:

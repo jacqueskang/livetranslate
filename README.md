@@ -24,16 +24,17 @@
 
 ```text
 电视/环境音频 (ALSA 声卡 / USB 麦克风 / 本地测试音频)
-  → ffmpeg (100 Hz 高通滤波 + 16 kHz 单声道 PCM)
-  → Silero VAD (ONNX, 1 线程, 5.5s 硬切保护)
+  → ffmpeg (100 Hz 高通滤波 + 实时动态压缩 AGC + 16 kHz 单声道 PCM)
+  → Silero VAD (ONNX, 1 线程, 3.8–6.2s 智能换气低谷切分)
   → Whisper-tiny 语种识别 (INT8, 仅允许 fr / en / zh 避免误判)
       ├─ 中文 (zh)        → SenseVoice-Small INT8 (~450 ms)  ──▶ 直接大字上屏（跳过翻译）
-      └─ 法语 / 英语      → Parakeet-TDT-0.6B-v3 INT8 (2t)   ──▶ HY-MT1.5-1.8B 流式译为中文
+      └─ 法语 / 英语      → Parakeet-TDT-0.6B-v3 INT8 (2t)   ──▶ Qwen3.5-2B (Apache 2.0) 流式译为中文
   → FastAPI + WebSocket ──▶ 本机外接屏全屏 Kiosk / 局域网手机、平板、树莓派浏览器
 ```
 
-- **总常驻内存**：约 **3.2 GB**（后端 + 4 个语音模型 ~1.3 GB，`llama-server` ~1.96 GB；开外接屏 Kiosk 另占 ~285 MB）
-- **磁盘空间**：模型与运行库合计约 **2.2 GB**
+- **总常驻内存**：约 **3.6–3.8 GB**（后端 + 4 个语音模型 ~1.35 GB，`llama-server` ~2.4 GB；开外接屏 Kiosk 另占 ~285 MB）
+- **磁盘空间**：模型与运行库合计约 **2.3 GB**
+- **开源合规**：全栈均为 **MIT / Apache 2.0 / CC-BY-4.0** 协议，无地域限制（欧盟 / 全球个人与商用皆合规）
 - 硬件调研与选型对比详见 [PROJECT.md](PROJECT.md) 与 [benchmarks/RESULTS.md](benchmarks/RESULTS.md)。
 
 ---
@@ -86,14 +87,14 @@ uv run python scripts/download_models.py
 
 脚本会自动下载以下文件（约 2.2 GB，均在 `.gitignore` 中，不占仓库体积）：
 
-| 路径 | 大小 | 用途 |
-|---|---:|---|
-| `models/silero_vad.onnx` | ~632 KB | 语音活动检测（VAD） |
-| `models/whisper-tiny-lid/` | ~99 MB | 多语种自动识别（LID） |
-| `models/parakeet-tdt-0.6b-v3-int8/` | ~642 MB | 25 种欧洲语言语音识别（INT8） |
-| `models/sense-voice-int8/` | ~230 MB | 中文 / 粤语 / 日语 / 韩语语音识别（INT8） |
-| `models/hy-mt1.5-1.8b-gguf/HY-MT1.5-1.8B-Q4_K_M.gguf` | ~1.1 GB | 腾讯混元 1.8B 多语种翻译模型（Q4_K_M） |
-| `bin/llama-cpp/` | ~61 MB | 预编译 Linux x64 `llama-server` 推理服务 |
+| 路径 | 大小 | 协议 | 用途 |
+|---|---:|---|---|
+| `models/silero_vad.onnx` | ~632 KB | MIT | 语音活动检测（VAD） |
+| `models/whisper-tiny-lid/` | ~99 MB | MIT | 多语种自动识别（LID） |
+| `models/parakeet-tdt-0.6b-v3-int8/` | ~642 MB | CC-BY-4.0 | 法语 / 英语语音识别（INT8） |
+| `models/sense-voice-int8/` | ~230 MB | MIT | 中文语音识别（INT8） |
+| `models/qwen3.5-2b-gguf/Qwen3.5-2B-Q4_K_M.gguf` | ~1.2 GB | Apache 2.0 | 实时多语种翻译模型（Q4_K_M） |
+| `bin/llama-cpp/` | ~61 MB | MIT | 预编译 Linux x64 `llama-server` 推理服务 |
 
 ### 第 5 步：快速测试运行
 

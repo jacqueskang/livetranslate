@@ -79,12 +79,18 @@
 
 ---
 
-## 3. 最终结论与定型方案
+## 3. 最终结论与定型方案（含 2027 年初合规升级）
 
 1. **淘汰 `NLLB-200-distilled-600M`**：虽然快（~0.7s），但在电视口语、习语和复合句上频繁出现 `⁇` 未知词、丢半句和严重误译，实际观影体验不可接受；已删除对应模型文件与依赖。
-2. **正式定型流水线**：
-   - **VAD**：`Silero VAD`（`sherpa-onnx` 内置 ONNX，1 线程 + 200ms 句首预缓冲）
-   - **ASR**：`parakeet-tdt-0.6b-v3 (INT8)`（`sherpa-onnx`，**2 线程**）
-   - **MT**：`HY-MT1.5-1.8B (GGUF Q4_K_M)`（`llama-server` 常驻，**2 线程**，`stream=True` + `cache_prompt=True`）
-   - **展示策略**：ASR 完成后立即推送法语原文上屏，MT 以 SSE 流式逐字吐出中文（首字延迟 < 1 秒）。
-3. **资源预算**：整套常驻内存约 **3.0 GB**（本机 7.6 GiB RAM，余量充足），满载并发下处理速度仍显著快于语速。
+2. **欧盟许可证合规升级：`HY-MT1.5-1.8B` → `Qwen3.5-2B (Q4_K_M, Apache 2.0)`**（详见 [bench_qwen35_vs_hymt.py](bench_qwen35_vs_hymt.py)）：
+   - `HY-MT1.5` 官方协议将欧盟、英国和韩国排除在授权地域之外；
+   - 同台实测 12 句法语电视 + 英语电影对白（2 线程流式 + `cache_prompt` + 关闭思考）：
+     - `HY-MT1.5-1.8B`：RSS `2067 MB`，TTFT `928 ms`，单句均值 `2216 ms`（最大 `3211 ms`）
+     - `Qwen3.5-2B`（**Apache 2.0**）：RSS `2422 MB`，TTFT `1710 ms`，单句均值 `3103 ms`（最大 `3650 ms`）
+   - `Qwen3.5-2B` 速度仍在实时语速（4–6s/句）内，在英语电影和法语新闻上的译文甚至更简洁准确不脑补，且全栈实现 **MIT / Apache 2.0 / CC-BY-4.0 全球无限制开源合规**；已切换为默认翻译模型并清理 `HY-MT1.5`。
+3. **正式定型流水线**：
+   - **VAD**：`Silero VAD`（`sherpa-onnx` 内置 ONNX，1 线程 + 3.8–6.2s 智能换气低谷切分）
+   - **LID**：`Whisper-tiny`（INT8，仅限定 `fr` / `en` / `zh` 避免底噪误判）
+   - **ASR**：法/英语走 `parakeet-tdt-0.6b-v3 (INT8)`（**2 线程**）；中文走 `SenseVoice-Small (INT8)`（**2 线程**，直接大字上屏跳过翻译）
+   - **MT**：`Qwen3.5-2B (GGUF Q4_K_M, Apache 2.0)`（`llama-server` 常驻，**2 线程**，关闭思考 + `stream=True` + `cache_prompt=True`）
+4. **资源预算**：整套常驻内存约 **3.6–3.8 GB**（本机 7.6 GiB RAM，余量充足）。

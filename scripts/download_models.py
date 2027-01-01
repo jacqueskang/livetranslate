@@ -88,11 +88,11 @@ def main() -> None:
             local_dir=str(MODELS_DIR / "sense-voice-int8"),
         )
 
-    print("[download] tencent/HY-MT1.5-1.8B-GGUF (HY-MT1.5-1.8B-Q4_K_M.gguf)")
+    print("[download] unsloth/Qwen3.5-2B-GGUF (Qwen3.5-2B-Q4_K_M.gguf, Apache 2.0)")
     hf_hub_download(
-        repo_id="tencent/HY-MT1.5-1.8B-GGUF",
-        filename="HY-MT1.5-1.8B-Q4_K_M.gguf",
-        local_dir=str(MODELS_DIR / "hy-mt1.5-1.8b-gguf"),
+        repo_id="unsloth/Qwen3.5-2B-GGUF",
+        filename="Qwen3.5-2B-Q4_K_M.gguf",
+        local_dir=str(MODELS_DIR / "qwen3.5-2b-gguf"),
     )
 
     download_llama_cpp()

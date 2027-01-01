@@ -3,6 +3,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+from pathlib import Path
 
 import uvicorn
 
@@ -26,7 +27,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument("--file", default=None, help="Shortcut for --source file:<path>")
     p.add_argument("--loop", action="store_true", help="Loop file playback continuously")
     p.add_argument("--asr-threads", type=int, default=2, help="Threads for Parakeet ASR (default: 2)")
-    p.add_argument("--mt-threads", type=int, default=2, help="Threads for HY-MT1.5 llama-server (default: 2)")
+    p.add_argument("--mt-threads", type=int, default=2, help="Threads for llama-server MT (default: 2)")
+    p.add_argument("--mt-model", type=Path, default=None, help="Optional custom GGUF translation model path")
     p.add_argument("--vad-threshold", type=float, default=0.35, help="Silero VAD threshold (default: 0.35)")
     p.add_argument("--min-silence", type=float, default=0.35, help="Min silence to split utterance (default: 0.35s)")
     p.add_argument("--max-speech", type=float, default=6.2, help="Max utterance length before forced split (default: 6.2s)")
@@ -54,6 +56,7 @@ def main(argv: list[str] | None = None) -> None:
         vad_min_silence_s=args.min_silence,
         vad_max_speech_s=args.max_speech,
         llama_port=args.llama_port,
+        mt_model_path=args.mt_model,
         initial_source=f"file:{args.file}" if args.file else args.source,
         loop_file=args.loop,
     )

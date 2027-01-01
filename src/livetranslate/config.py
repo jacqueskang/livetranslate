@@ -33,8 +33,9 @@ class Settings:
     llama_host: str = "127.0.0.1"
     llama_port: int = 18080
     llama_ctx_size: int = 2048
-    mt_temperature: float = 0.3
+    mt_temperature: float = 0.2
     mt_max_tokens: int = 180
+    mt_model_path: Path | None = None
 
     # Subtitle buffer & queue
     max_history: int = 80
@@ -61,8 +62,10 @@ class Settings:
         return self.root / "models" / "silero_vad.onnx"
 
     @property
-    def hymt_gguf(self) -> Path:
-        return self.root / "models" / "hy-mt1.5-1.8b-gguf" / "HY-MT1.5-1.8B-Q4_K_M.gguf"
+    def mt_gguf(self) -> Path:
+        if self.mt_model_path is not None:
+            return self.mt_model_path
+        return self.root / "models" / "qwen3.5-2b-gguf" / "Qwen3.5-2B-Q4_K_M.gguf"
 
     @property
     def llama_server_bin(self) -> Path:
