@@ -294,7 +294,7 @@
 
   <div id="empty-hint">
     <h1>LiveTranslate · 智能中文字幕</h1>
-    <p id="hint-detail">正在等待语音输入… 自动识别多国语言，中文直接显示、外语实时翻译为中文。</p>
+    <p id="hint-detail">正在等待语音输入… 自动识别法语、英语和中文，中文直接显示、法/英语实时翻译为中文。</p>
   </div>
 
   <div id="stage">
@@ -478,7 +478,7 @@
       } else if (st.state === "idle") {
         hintDetail.textContent = "当前未开启音频输入。移动鼠标到顶部可切换自动检测 USB 设备或测试音频。";
       } else if (st.state === "listening") {
-        hintDetail.textContent = "正在监听语音… 自动识别中文、法语、英语、德语、西语、日语、韩语等并实时显示中文字幕。";
+        hintDetail.textContent = "正在监听语音… 自动识别法语、英语和中文，实时显示中文字幕。";
       }
 
       const selectedVal = st.auto_mode && st.state === "waiting_device" ? "auto" : st.source;

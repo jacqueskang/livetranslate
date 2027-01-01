@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -12,38 +13,13 @@ from .config import Settings
 log = logging.getLogger("livetranslate.asr")
 
 LANG_LABELS: dict[str, str] = {
-    "zh": "中文",
-    "yue": "粤语",
     "fr": "法语",
     "en": "英语",
-    "de": "德语",
-    "es": "西班牙语",
-    "it": "意大利语",
-    "pt": "葡萄牙语",
-    "nl": "荷兰语",
-    "ru": "俄语",
-    "ja": "日语",
-    "ko": "韩语",
-    "pl": "波兰语",
-    "uk": "乌克兰语",
-    "sv": "瑞典语",
-    "da": "丹麦语",
-    "fi": "芬兰语",
-    "cs": "捷克语",
-    "el": "希腊语",
-    "hu": "匈牙利语",
-    "ro": "罗马尼亚语",
-    "bg": "保加利亚语",
-    "hr": "克罗地亚语",
-    "sk": "斯洛伐克语",
-    "sl": "斯洛文尼亚语",
-    "et": "爱沙尼亚语",
-    "lt": "立陶宛语",
-    "lv": "拉脱维亚语",
-    "mt": "马耳他语",
+    "zh": "中文",
 }
 
-SENSE_VOICE_LANGS = {"zh", "yue", "ja", "ko"}
+ALLOWED_LANGS = set(LANG_LABELS.keys())
+CJK_RE = re.compile(r"[\u4e00-\u9fff]")
 
 
 def format_lang_label(code: str) -> str:
@@ -111,7 +87,7 @@ class VadAsrEngine:
             )
             self._lid = sherpa_onnx.SpokenLanguageIdentification(lid_cfg)
 
-        # Optional SenseVoice-Small INT8 for Chinese / Cantonese / Japanese / Korean
+        # Optional SenseVoice-Small INT8 dedicated to Chinese (Mandarin)
         self._sense_voice: sherpa_onnx.OfflineRecognizer | None = None
         sv_model = settings.sense_voice_dir / "model.int8.onnx"
         sv_tokens = settings.sense_voice_dir / "tokens.txt"
@@ -120,7 +96,7 @@ class VadAsrEngine:
                 model=str(sv_model),
                 tokens=str(sv_tokens),
                 num_threads=settings.asr_threads,
-                language="auto",
+                language="zh",
                 use_itn=True,
                 provider="cpu",
             )
@@ -165,19 +141,19 @@ class VadAsrEngine:
     def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
         if self._lid is None:
             return self._last_lang, 0.0
-        # Very short interjections (<0.8s) can mislead LID; stick with previous confident language
-        if dur_s < 0.8:
+        # Short interjections (<0.9s) can mislead LID; stick with previous confident language
+        if dur_s < 0.9:
             return self._last_lang, 0.0
         t0 = time.perf_counter()
         stream = self._lid.create_stream()
         stream.accept_waveform(self.settings.sample_rate, samples)
         lang = (self._lid.compute(stream) or "").strip().lower()
         lid_ms = (time.perf_counter() - t0) * 1000.0
-        # Ignore rare out-of-scope LID blips (e.g., Tagalog on noisy French TV)
-        if lang not in LANG_LABELS:
+        # Restrict strictly to French / English / Chinese to avoid noisy TV misdetections
+        if lang not in ALLOWED_LANGS:
             return self._last_lang, lid_ms
-        # Require at least 1.1s before switching across EU <-> CJK families on noisy TV audio
-        if dur_s < 1.1 and (lang in SENSE_VOICE_LANGS) != (self._last_lang in SENSE_VOICE_LANGS):
+        # Require at least 1.1s before switching between Chinese and French/English
+        if dur_s < 1.1 and (lang == "zh") != (self._last_lang == "zh"):
             return self._last_lang, lid_ms
         self._last_lang = lang
         return lang, lid_ms
@@ -190,19 +166,16 @@ class VadAsrEngine:
         lang, lid_ms = self._detect_language(samples, dur_s)
 
         t0 = time.perf_counter()
-        if lang in SENSE_VOICE_LANGS and self._sense_voice is not None:
+        if lang == "zh" and self._sense_voice is not None:
             stream = self._sense_voice.create_stream()
             stream.accept_waveform(self.settings.sample_rate, samples)
             self._sense_voice.decode_stream(stream)
             infer_ms = (time.perf_counter() - t0) * 1000.0
             text = stream.result.text.strip()
             sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
-            if sv_lang == "nospeech" or not text:
+            if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
                 return None
-            # Whisper LID merges Cantonese into 'zh'; SenseVoice distinguishes '<|yue|>' vs '<|zh|>'
-            if lang == "zh" and sv_lang == "yue":
-                lang = "yue"
-            needs_translation = lang != "zh"
+            needs_translation = False
         else:
             stream = self._parakeet.create_stream()
             stream.accept_waveform(self.settings.sample_rate, samples)
