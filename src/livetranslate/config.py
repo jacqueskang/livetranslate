@@ -24,8 +24,8 @@ class Settings:
     # Audio & VAD tuning (TEN-VAD + GTCRN denoiser)
     sample_rate: int = 16000
     vad_window_size: int = 512  # 32ms input chunk @ 16kHz (split to 256 for TEN-VAD)
-    vad_threshold: float = 0.35
-    vad_min_silence_s: float = 0.28
+    vad_threshold: float = 0.40
+    vad_min_silence_s: float = 0.25
     vad_min_speech_s: float = 0.20
     vad_soft_max_speech_s: float = 4.8
     vad_max_speech_s: float = 6.2
