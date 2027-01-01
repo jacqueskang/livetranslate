@@ -230,6 +230,7 @@
       color: var(--zh-color);
       font-weight: 700;
       letter-spacing: 0.01em;
+      white-space: pre-line;
       text-shadow: 0 4px 18px rgba(0, 0, 0, 0.95);
     }
 
@@ -755,7 +756,7 @@
       row.srcEl.textContent = item.src || "";
       row.srcRow.style.display = (showLangBadge || item.src) ? "flex" : "none";
 
-      const cleanZh = (item.zh || "").replace(/\r?\n+/g, " ").trim();
+      const cleanZh = (item.zh || "").replace(/\r\n/g, "\n").replace(/\n{2,}/g, "\n").trim();
       const hasZh = Boolean(cleanZh);
       row.zhEl.textContent = hasZh ? cleanZh : (item.done ? "" : "…");
       row.zhEl.classList.toggle("waiting", !hasZh && !item.done);
@@ -794,7 +795,7 @@
     function appendDelta(id, delta) {
       const row = domMap.get(id);
       if (!row) return;
-      const cleanDelta = String(delta || "").replace(/\r?\n+/g, " ");
+      const cleanDelta = String(delta || "").replace(/\r\n/g, "\n").replace(/\n{2,}/g, "\n");
       if (!cleanDelta) return;
       if (row.zhEl.classList.contains("waiting")) {
         row.zhEl.textContent = "";

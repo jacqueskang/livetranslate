@@ -20,6 +20,29 @@ from .mt import HyMtTranslator
 
 log = logging.getLogger("livetranslate.pipeline")
 
+# Short standalone utterances that are already complete and should never wait in the fragment buffer
+_COMPLETE_SHORT_REPLIES = {
+    "yes", "no", "yeah", "yep", "nope", "okay", "ok", "sure", "right", "wait",
+    "stop", "sorry", "thanks", "thank you", "please", "hello", "hi", "hey", "bye",
+    "peace", "fine", "good", "great", "what", "why", "who", "where", "really", "wow",
+    "oui", "non", "ouais", "merci", "pardon", "salut", "bonjour", "bonsoir",
+    "attends", "d'accord", "voilà", "voila", "exact", "hein", "quoi", "super", "bien",
+}
+
+
+def _is_incomplete_fragment(seg: AsrSegment) -> bool:
+    """Detect clipped 1-4 word fragments without terminal punctuation (e.g. 'Whether it')."""
+    if not seg.needs_translation or seg.audio_duration_s >= 2.2:
+        return False
+    text = seg.text.strip()
+    if not text or text[-1] in ".?!…:;":
+        return False
+    words = text.split()
+    if not (1 <= len(words) <= 4):
+        return False
+    norm = " ".join(w.strip(".,?!…:;\"'()").lower() for w in words)
+    return norm not in _COMPLETE_SHORT_REPLIES
+
 
 @dataclass
 class SubtitleItem:
@@ -69,6 +92,8 @@ class LiveTranslatePipeline:
         self.loop_file: bool = settings.loop_file
         self._last_activity_mono: float = time.monotonic()
         self._last_mt_ctx: tuple[str, str, str, float] | None = None
+        self._pending_frag: AsrSegment | None = None
+        self._frag_flush_task: asyncio.Task[None] | None = None
         self._prefs_path: Path = settings.root / "data" / "ui_prefs.json"
         self.prefs: dict[str, Any] = self._load_prefs()
 
@@ -190,6 +215,7 @@ class LiveTranslatePipeline:
 
     async def clear_history(self) -> None:
         self._last_activity_mono = time.monotonic()
+        self._cancel_pending_frag()
         self._history.clear()
         self._live_preview = None
         self._last_mt_ctx = None
@@ -198,6 +224,8 @@ class LiveTranslatePipeline:
     async def set_paused(self, paused: bool) -> None:
         self._last_activity_mono = time.monotonic()
         self.paused = paused
+        if paused:
+            await self._flush_pending_frag()
         self._live_preview = None
         await self._broadcast({"type": "preview", "preview": None})
         if self.asr is not None:
@@ -231,6 +259,7 @@ class LiveTranslatePipeline:
         self.audio_level = 0.0
         self.loop_file = loop_file
         self._last_mt_ctx = None
+        self._cancel_pending_frag()
 
         if self.asr is not None:
             loop = asyncio.get_running_loop()
@@ -252,6 +281,7 @@ class LiveTranslatePipeline:
         self.audio_level = 0.0
         self.loop_file = loop_file
         self._last_mt_ctx = None
+        self._cancel_pending_frag()
 
         if source == "auto":
             self.auto_mode = True
@@ -307,74 +337,122 @@ class LiveTranslatePipeline:
                 self.error = None
                 await self._broadcast_status()
 
+    def _cancel_pending_frag(self) -> None:
+        self._pending_frag = None
+        if self._frag_flush_task is not None and not self._frag_flush_task.done():
+            self._frag_flush_task.cancel()
+        self._frag_flush_task = None
+
+    async def _flush_pending_frag(self) -> None:
+        frag = self._pending_frag
+        self._pending_frag = None
+        if self._frag_flush_task is not None and not self._frag_flush_task.done():
+            if self._frag_flush_task is not asyncio.current_task():
+                self._frag_flush_task.cancel()
+        self._frag_flush_task = None
+        if frag is not None:
+            await self._emit_single_segment(frag)
+
+    async def _delayed_frag_flush(self) -> None:
+        try:
+            await asyncio.sleep(0.55)
+            await self._flush_pending_frag()
+        except asyncio.CancelledError:
+            pass
+
     async def _emit_asr_segments(self, segments: list[AsrSegment]) -> None:
         if segments:
             self._last_activity_mono = time.monotonic()
         for seg in segments:
-            lang_changed = seg.lang != self.current_lang
-            self.current_lang = seg.lang
-            self.current_lang_label = seg.lang_label
+            if self._pending_frag is not None:
+                frag = self._pending_frag
+                self._cancel_pending_frag()
+                if seg.needs_translation and seg.lang == frag.lang:
+                    seg = AsrSegment(
+                        text=f"{frag.text} {seg.text}",
+                        lang=seg.lang,
+                        lang_label=seg.lang_label,
+                        audio_duration_s=frag.audio_duration_s + seg.audio_duration_s,
+                        lid_ms=frag.lid_ms + seg.lid_ms,
+                        infer_ms=frag.infer_ms + seg.infer_ms,
+                        needs_translation=True,
+                    )
+                    log.info("[ASR merge] Merged clipped fragment -> %s", seg.text)
+                else:
+                    await self._emit_single_segment(frag)
 
-            if seg.needs_translation:
-                item = SubtitleItem(
-                    id=self._next_id,
-                    ts=datetime.now().strftime("%H:%M:%S"),
-                    lang=seg.lang,
-                    lang_label=seg.lang_label,
-                    src=seg.text,
-                    audio_s=round(seg.audio_duration_s, 2),
-                    lid_ms=round(seg.lid_ms, 0),
-                    asr_ms=round(seg.infer_ms, 0),
-                    done=False,
-                )
-            else:
-                # Chinese detected -> display directly without translation!
-                item = SubtitleItem(
-                    id=self._next_id,
-                    ts=datetime.now().strftime("%H:%M:%S"),
-                    lang=seg.lang,
-                    lang_label=seg.lang_label,
-                    src="",
-                    zh=seg.text,
-                    audio_s=round(seg.audio_duration_s, 2),
-                    lid_ms=round(seg.lid_ms, 0),
-                    asr_ms=round(seg.infer_ms, 0),
-                    done=True,
-                )
-
-            self._next_id += 1
-            self._history.append(item)
-
-            log.info(
-                "[ASR #%d | %s | %.2fs -> LID %.0fms + ASR %.0fms%s] %s",
-                item.id,
-                item.lang,
-                item.audio_s,
-                item.lid_ms,
-                item.asr_ms,
-                " | direct-ZH" if not seg.needs_translation else "",
-                seg.text,
-            )
-            await self._broadcast({"type": "asr", "item": asdict(item)})
-            if lang_changed:
-                await self._broadcast_status()
-
-            if not seg.needs_translation:
+            if _is_incomplete_fragment(seg):
+                self._pending_frag = seg
+                self._frag_flush_task = asyncio.create_task(self._delayed_frag_flush())
                 continue
 
-            # Latest-first queue: if full, drop the oldest pending item so newest speech is prioritized
-            if self._mt_queue.full():
-                try:
-                    dropped, _ = self._mt_queue.get_nowait()
-                    dropped.zh = "（已略过）"
-                    dropped.skipped = True
-                    dropped.done = True
-                    log.info("[MT  #%d] Skipped (queue full, prioritizing latest)", dropped.id)
-                    await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
-                    self._mt_queue.task_done()
-                except asyncio.QueueEmpty:
-                    pass
-            await self._mt_queue.put((item, time.monotonic()))
+            await self._emit_single_segment(seg)
+
+    async def _emit_single_segment(self, seg: AsrSegment) -> None:
+        lang_changed = seg.lang != self.current_lang
+        self.current_lang = seg.lang
+        self.current_lang_label = seg.lang_label
+
+        if seg.needs_translation:
+            item = SubtitleItem(
+                id=self._next_id,
+                ts=datetime.now().strftime("%H:%M:%S"),
+                lang=seg.lang,
+                lang_label=seg.lang_label,
+                src=seg.text,
+                audio_s=round(seg.audio_duration_s, 2),
+                lid_ms=round(seg.lid_ms, 0),
+                asr_ms=round(seg.infer_ms, 0),
+                done=False,
+            )
+        else:
+            # Chinese detected -> display directly without translation!
+            item = SubtitleItem(
+                id=self._next_id,
+                ts=datetime.now().strftime("%H:%M:%S"),
+                lang=seg.lang,
+                lang_label=seg.lang_label,
+                src="",
+                zh=seg.text,
+                audio_s=round(seg.audio_duration_s, 2),
+                lid_ms=round(seg.lid_ms, 0),
+                asr_ms=round(seg.infer_ms, 0),
+                done=True,
+            )
+
+        self._next_id += 1
+        self._history.append(item)
+
+        log.info(
+            "[ASR #%d | %s | %.2fs -> LID %.0fms + ASR %.0fms%s] %s",
+            item.id,
+            item.lang,
+            item.audio_s,
+            item.lid_ms,
+            item.asr_ms,
+            " | direct-ZH" if not seg.needs_translation else "",
+            seg.text,
+        )
+        await self._broadcast({"type": "asr", "item": asdict(item)})
+        if lang_changed:
+            await self._broadcast_status()
+
+        if not seg.needs_translation:
+            return
+
+        # Latest-first queue: if full, drop the oldest pending item so newest speech is prioritized
+        if self._mt_queue.full():
+            try:
+                dropped, _ = self._mt_queue.get_nowait()
+                dropped.zh = "（已略过）"
+                dropped.skipped = True
+                dropped.done = True
+                log.info("[MT  #%d] Skipped (queue full, prioritizing latest)", dropped.id)
+                await self._broadcast({"type": "mt_done", "item": asdict(dropped)})
+                self._mt_queue.task_done()
+            except asyncio.QueueEmpty:
+                pass
+        await self._mt_queue.put((item, time.monotonic()))
 
     async def _audio_worker(self, source: str, loop_file: bool) -> None:
         assert self.asr is not None
@@ -422,6 +500,7 @@ class LiveTranslatePipeline:
             tail_segments = await loop.run_in_executor(self._asr_executor, self.asr.flush)
             if tail_segments:
                 await self._emit_asr_segments(tail_segments)
+            await self._flush_pending_frag()
 
             self.audio_level = 0.0
             if self.auto_mode:

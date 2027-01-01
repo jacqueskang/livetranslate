@@ -15,6 +15,8 @@ MODELS_DIR = ROOT / "models"
 LLAMA_DIR = ROOT / "bin" / "llama-cpp"
 
 SILERO_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
+TEN_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/ten-vad.onnx"
+GTCRN_DENOISER_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speech-enhancement-models/gtcrn_simple.onnx"
 LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 
@@ -59,12 +61,17 @@ def download_llama_cpp() -> None:
 def main() -> None:
     MODELS_DIR.mkdir(parents=True, exist_ok=True)
 
-    vad_path = MODELS_DIR / "silero_vad.onnx"
-    if not vad_path.exists():
-        print("[download] silero_vad.onnx")
-        urllib.request.urlretrieve(SILERO_VAD_URL, vad_path)
-    else:
-        print("[skip] models/silero_vad.onnx already exists")
+    for fn, url in (
+        ("silero_vad.onnx", SILERO_VAD_URL),
+        ("ten-vad.onnx", TEN_VAD_URL),
+        ("gtcrn_simple.onnx", GTCRN_DENOISER_URL),
+    ):
+        dest = MODELS_DIR / fn
+        if not dest.exists():
+            print(f"[download] {fn}")
+            urllib.request.urlretrieve(url, dest)
+        else:
+            print(f"[skip] models/{fn} already exists")
 
     print("[download] csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
     snapshot_download(

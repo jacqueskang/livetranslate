@@ -53,7 +53,7 @@ class AsrPreview:
 
 
 class VadAsrEngine:
-    """Silero VAD + Whisper-tiny LID + Parakeet v3 (EU) & SenseVoice (ZH/JA/KO/YUE) router."""
+    """GTCRN Denoiser + TEN-VAD (or Silero fallback) + Whisper-tiny LID + Parakeet v3 / SenseVoice."""
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
@@ -65,25 +65,43 @@ class VadAsrEngine:
         self._speech_rms_ema: float = 0.0
         self._low_energy_streak: int = 0
         self._active_chunks: list[np.ndarray] = []
-        self._overlap_chunks: int = max(1, int(0.35 * settings.sample_rate / settings.vad_window_size))
-        self._preview_min_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
-        self._preview_interval_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
-        self._last_preview_at_chunks: int = 0
-        self._soft_max_chunks: int = max(
-            1, int(settings.vad_soft_max_speech_s * settings.sample_rate / settings.vad_window_size)
-        )
-        self._max_speech_chunks: int = max(
-            self._soft_max_chunks + 1,
-            int(settings.vad_max_speech_s * settings.sample_rate / settings.vad_window_size),
-        )
+        self._dn_buf: np.ndarray = np.empty(0, dtype=np.float32)
+
         t0 = time.perf_counter()
 
-        if not settings.vad_model.exists():
-            raise FileNotFoundError(f"VAD model not found: {settings.vad_model}")
+        # Prefer TEN-VAD (256-sample = 16ms frames, sharper pause detection) over Silero VAD (512-sample)
+        self._use_ten_vad = settings.ten_vad_model.exists()
+        if not self._use_ten_vad and not settings.vad_model.exists():
+            raise FileNotFoundError(f"VAD model not found: {settings.ten_vad_model} or {settings.vad_model}")
         if not settings.parakeet_dir.exists():
             raise FileNotFoundError(f"Parakeet model dir not found: {settings.parakeet_dir}")
 
-        self._vad_cfg = self._build_vad_config(settings)
+        self._vad_win: int = 256 if self._use_ten_vad else settings.vad_window_size
+        self._overlap_chunks: int = max(1, int(0.35 * settings.sample_rate / self._vad_win))
+        self._preview_min_chunks: int = max(1, int(1.5 * settings.sample_rate / self._vad_win))
+        self._preview_interval_chunks: int = max(1, int(1.5 * settings.sample_rate / self._vad_win))
+        self._last_preview_at_chunks: int = 0
+        self._soft_max_chunks: int = max(
+            1, int(settings.vad_soft_max_speech_s * settings.sample_rate / self._vad_win)
+        )
+        self._max_speech_chunks: int = max(
+            self._soft_max_chunks + 1,
+            int(settings.vad_max_speech_s * settings.sample_rate / self._vad_win),
+        )
+
+        # Optional GTCRN online neural speech denoiser (523 KB, suppresses movie BGM/reverb)
+        self._denoiser_cfg: sherpa_onnx.OnlineSpeechDenoiserConfig | None = None
+        self._denoiser: sherpa_onnx.OnlineSpeechDenoiser | None = None
+        if settings.denoiser_model.exists():
+            mcfg = sherpa_onnx.OfflineSpeechDenoiserModelConfig(
+                gtcrn=sherpa_onnx.OfflineSpeechDenoiserGtcrnModelConfig(model=str(settings.denoiser_model)),
+                num_threads=1,
+                provider="cpu",
+            )
+            self._denoiser_cfg = sherpa_onnx.OnlineSpeechDenoiserConfig(model=mcfg)
+            self._denoiser = sherpa_onnx.OnlineSpeechDenoiser(self._denoiser_cfg)
+
+        self._vad_cfg = self._build_vad_config(settings, use_ten_vad=self._use_ten_vad)
         self._vad = sherpa_onnx.VoiceActivityDetector(self._vad_cfg, buffer_size_in_seconds=60)
 
         self._parakeet = sherpa_onnx.OfflineRecognizer.from_transducer(
@@ -134,7 +152,9 @@ class VadAsrEngine:
         self._parakeet.decode_stream(s)
 
         log.info(
-            "Loaded VAD + Parakeet v3%s%s (%d threads) in %.2fs",
+            "Loaded %s%s + Parakeet v3%s%s (%d threads) in %.2fs",
+            "GTCRN + " if self._denoiser else "",
+            "TEN-VAD" if self._use_ten_vad else "Silero-VAD",
             " + Whisper-tiny LID" if self._lid else "",
             " + SenseVoice INT8" if self._sense_voice else "",
             settings.asr_threads,
@@ -142,14 +162,22 @@ class VadAsrEngine:
         )
 
     @staticmethod
-    def _build_vad_config(settings: Settings) -> sherpa_onnx.VadModelConfig:
+    def _build_vad_config(settings: Settings, use_ten_vad: bool = False) -> sherpa_onnx.VadModelConfig:
         cfg = sherpa_onnx.VadModelConfig()
-        cfg.silero_vad.model = str(settings.vad_model)
-        cfg.silero_vad.threshold = settings.vad_threshold
-        cfg.silero_vad.min_silence_duration = settings.vad_min_silence_s
-        cfg.silero_vad.min_speech_duration = settings.vad_min_speech_s
-        cfg.silero_vad.max_speech_duration = settings.vad_max_speech_s
-        cfg.silero_vad.window_size = settings.vad_window_size
+        if use_ten_vad:
+            cfg.ten_vad.model = str(settings.ten_vad_model)
+            cfg.ten_vad.threshold = settings.vad_threshold
+            cfg.ten_vad.min_silence_duration = settings.vad_min_silence_s
+            cfg.ten_vad.min_speech_duration = settings.vad_min_speech_s
+            cfg.ten_vad.max_speech_duration = settings.vad_max_speech_s
+            cfg.ten_vad.window_size = 256
+        else:
+            cfg.silero_vad.model = str(settings.vad_model)
+            cfg.silero_vad.threshold = settings.vad_threshold
+            cfg.silero_vad.min_silence_duration = settings.vad_min_silence_s
+            cfg.silero_vad.min_speech_duration = settings.vad_min_speech_s
+            cfg.silero_vad.max_speech_duration = settings.vad_max_speech_s
+            cfg.silero_vad.window_size = settings.vad_window_size
         cfg.sample_rate = settings.sample_rate
         cfg.num_threads = 1
         return cfg
@@ -166,12 +194,15 @@ class VadAsrEngine:
             self._vad.pop()
         self._vad.reset()
         self._reset_speech_tracking()
+        self._dn_buf = np.empty(0, dtype=np.float32)
+        if self._denoiser_cfg is not None:
+            self._denoiser = sherpa_onnx.OnlineSpeechDenoiser(self._denoiser_cfg)
         self._lid_checked_once = False
         self._segments_since_lid = 0
 
     @property
     def speech_duration_s(self) -> float:
-        return self._speech_chunks * self.settings.vad_window_size / self.settings.sample_rate
+        return self._speech_chunks * self._vad_win / self.settings.sample_rate
 
     @property
     def is_speech_active(self) -> bool:
@@ -276,17 +307,17 @@ class VadAsrEngine:
             return None
         return AsrPreview(text=text, lang="zh", lang_label=format_lang_label("zh"), is_zh=True)
 
-    def accept_chunk(
-        self, chunk: np.ndarray, allow_preview: bool = False
+    def _accept_vad_frame(
+        self, frame: np.ndarray, allow_preview: bool = False
     ) -> tuple[list[AsrSegment], AsrPreview | None]:
-        """Feed one VAD window (512 float32 samples); return (final_segments, optional_live_preview)."""
-        self._vad.accept_waveform(chunk)
+        """Feed one exact VAD frame (256 for TEN-VAD, 512 for Silero)."""
+        self._vad.accept_waveform(frame)
         if self._vad.is_speech_detected():
             self._speech_chunks += 1
-            self._active_chunks.append(chunk)
-            if len(self._active_chunks) > self._max_speech_chunks + 8:
+            self._active_chunks.append(frame)
+            if len(self._active_chunks) > self._max_speech_chunks + 16:
                 self._active_chunks = self._active_chunks[-self._max_speech_chunks :]
-            rms = float(np.sqrt(np.mean(chunk * chunk)))
+            rms = float(np.sqrt(np.mean(frame * frame)))
             if self._speech_rms_ema == 0.0:
                 self._speech_rms_ema = rms
             elif rms >= self._speech_rms_ema * 0.45:
@@ -305,8 +336,9 @@ class VadAsrEngine:
 
         # Smart breath-valley split between 3.8s and 6.2s with 0.35s tail overlap
         # so forced splits never drop boundary syllables.
+        min_valley_frames = 4 if self._vad_win == 256 else 2  # ~64ms dip
         should_soft_split = (
-            self._speech_chunks >= self._soft_max_chunks and self._low_energy_streak >= 2
+            self._speech_chunks >= self._soft_max_chunks and self._low_energy_streak >= min_valley_frames
         )
         should_hard_split = self._speech_chunks >= self._max_speech_chunks
         if should_soft_split or should_hard_split:
@@ -330,8 +362,44 @@ class VadAsrEngine:
             preview = self._decode_preview()
         return out, preview
 
+    def accept_chunk(
+        self, chunk: np.ndarray, allow_preview: bool = False
+    ) -> tuple[list[AsrSegment], AsrPreview | None]:
+        """Feed one audio chunk (512 float32 samples); denoise via GTCRN then run VAD/ASR."""
+        if self._denoiser is not None:
+            denoised = np.asarray(
+                self._denoiser.run(chunk, self.settings.sample_rate).samples,
+                dtype=np.float32,
+            )
+            if len(denoised) > 0:
+                self._dn_buf = np.concatenate([self._dn_buf, denoised]) if len(self._dn_buf) else denoised
+        else:
+            self._dn_buf = np.concatenate([self._dn_buf, chunk]) if len(self._dn_buf) else chunk
+
+        all_segs: list[AsrSegment] = []
+        last_preview: AsrPreview | None = None
+        while len(self._dn_buf) >= self._vad_win:
+            frame = self._dn_buf[: self._vad_win]
+            self._dn_buf = self._dn_buf[self._vad_win :]
+            segs, prev = self._accept_vad_frame(frame, allow_preview=allow_preview)
+            if segs:
+                all_segs.extend(segs)
+                last_preview = None
+            elif prev is not None:
+                last_preview = prev
+        return all_segs, last_preview
+
     def flush(self) -> list[AsrSegment]:
-        """Flush buffered speech at end of stream."""
+        """Flush denoiser + buffered speech at end of stream."""
+        if self._denoiser is not None:
+            tail = np.asarray(self._denoiser.flush().samples, dtype=np.float32)
+            if len(tail) > 0:
+                self._dn_buf = np.concatenate([self._dn_buf, tail]) if len(self._dn_buf) else tail
+        while len(self._dn_buf) >= self._vad_win:
+            frame = self._dn_buf[: self._vad_win]
+            self._dn_buf = self._dn_buf[self._vad_win :]
+            self._vad.accept_waveform(frame)
+        self._dn_buf = np.empty(0, dtype=np.float32)
         self._vad.flush()
         self._reset_speech_tracking()
         return self._drain_vad()
