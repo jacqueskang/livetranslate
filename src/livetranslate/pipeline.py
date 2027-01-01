@@ -55,6 +55,7 @@ class LiveTranslatePipeline:
         self._audio_task: asyncio.Task[None] | None = None
         self._mt_task: asyncio.Task[None] | None = None
         self._watch_task: asyncio.Task[None] | None = None
+        self._live_preview: dict[str, Any] | None = None
 
         self.source: str = "idle"
         self.auto_mode: bool = False
@@ -183,11 +184,14 @@ class LiveTranslatePipeline:
     async def clear_history(self) -> None:
         self._last_activity_mono = time.monotonic()
         self._history.clear()
+        self._live_preview = None
         await self._broadcast({"type": "clear"})
 
     async def set_paused(self, paused: bool) -> None:
         self._last_activity_mono = time.monotonic()
         self.paused = paused
+        self._live_preview = None
+        await self._broadcast({"type": "preview", "preview": None})
         if self.asr is not None:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(self._asr_executor, self.asr.reset)
@@ -380,13 +384,28 @@ class LiveTranslatePipeline:
                     await self._broadcast({"type": "level", "audio_level": round(self.audio_level, 3)})
 
                 loop = asyncio.get_running_loop()
-                segments = await loop.run_in_executor(self._asr_executor, self.asr.accept_chunk, chunk)
+                allow_preview = self._mt_queue.qsize() == 0
+                segments, preview = await loop.run_in_executor(
+                    self._asr_executor, self.asr.accept_chunk, chunk, allow_preview
+                )
                 if self.asr.speech_duration_s >= 0.3:
                     self._last_activity_mono = time.monotonic()
                 if segments:
+                    if self._live_preview is not None:
+                        self._live_preview = None
+                        await self._broadcast({"type": "preview", "preview": None})
                     await self._emit_asr_segments(segments)
+                elif preview is not None:
+                    self._live_preview = asdict(preview)
+                    await self._broadcast({"type": "preview", "preview": self._live_preview})
+                elif self._live_preview is not None and not self.asr.is_speech_active:
+                    self._live_preview = None
+                    await self._broadcast({"type": "preview", "preview": None})
 
             # Stream finished naturally (e.g. non-looping test file) -> flush tail
+            if self._live_preview is not None:
+                self._live_preview = None
+                await self._broadcast({"type": "preview", "preview": None})
             loop = asyncio.get_running_loop()
             tail_segments = await loop.run_in_executor(self._asr_executor, self.asr.flush)
             if tail_segments:

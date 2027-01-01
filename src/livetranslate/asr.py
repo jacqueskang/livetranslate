@@ -40,6 +40,14 @@ class AsrSegment:
     needs_translation: bool
 
 
+@dataclass
+class AsrPreview:
+    text: str
+    lang: str
+    lang_label: str
+    is_zh: bool
+
+
 class VadAsrEngine:
     """Silero VAD + Whisper-tiny LID + Parakeet v3 (EU) & SenseVoice (ZH/JA/KO/YUE) router."""
 
@@ -49,6 +57,11 @@ class VadAsrEngine:
         self._speech_chunks: int = 0
         self._speech_rms_ema: float = 0.0
         self._low_energy_streak: int = 0
+        self._active_chunks: list[np.ndarray] = []
+        self._overlap_chunks: int = max(1, int(0.35 * settings.sample_rate / settings.vad_window_size))
+        self._preview_min_chunks: int = max(1, int(1.3 * settings.sample_rate / settings.vad_window_size))
+        self._preview_interval_chunks: int = max(1, int(1.5 * settings.sample_rate / settings.vad_window_size))
+        self._last_preview_at_chunks: int = 0
         self._soft_max_chunks: int = max(
             1, int(settings.vad_soft_max_speech_s * settings.sample_rate / settings.vad_window_size)
         )
@@ -138,6 +151,8 @@ class VadAsrEngine:
         self._speech_chunks = 0
         self._speech_rms_ema = 0.0
         self._low_energy_streak = 0
+        self._active_chunks.clear()
+        self._last_preview_at_chunks = 0
 
     def reset(self) -> None:
         while not self._vad.empty():
@@ -148,6 +163,10 @@ class VadAsrEngine:
     @property
     def speech_duration_s(self) -> float:
         return self._speech_chunks * self.settings.vad_window_size / self.settings.sample_rate
+
+    @property
+    def is_speech_active(self) -> bool:
+        return self._speech_chunks > 0
 
     def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
         if self._lid is None:
@@ -218,11 +237,38 @@ class VadAsrEngine:
                 out.append(res)
         return out
 
-    def accept_chunk(self, chunk: np.ndarray) -> list[AsrSegment]:
-        """Feed one VAD window (512 float32 samples) and return any finished ASR segments."""
+    def _decode_preview(self) -> AsrPreview | None:
+        if not self._active_chunks:
+            return None
+        samples = np.concatenate(self._active_chunks)
+        lang = self._last_lang
+        if lang == "zh" and self._sense_voice is not None:
+            stream = self._sense_voice.create_stream()
+            stream.accept_waveform(self.settings.sample_rate, samples)
+            self._sense_voice.decode_stream(stream)
+            text = stream.result.text.strip()
+            sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
+            if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
+                return None
+            return AsrPreview(text=text, lang="zh", lang_label=format_lang_label("zh"), is_zh=True)
+        stream = self._parakeet.create_stream()
+        stream.accept_waveform(self.settings.sample_rate, samples)
+        self._parakeet.decode_stream(stream)
+        text = stream.result.text.strip()
+        if not text:
+            return None
+        return AsrPreview(text=text, lang=lang, lang_label=format_lang_label(lang), is_zh=False)
+
+    def accept_chunk(
+        self, chunk: np.ndarray, allow_preview: bool = False
+    ) -> tuple[list[AsrSegment], AsrPreview | None]:
+        """Feed one VAD window (512 float32 samples); return (final_segments, optional_live_preview)."""
         self._vad.accept_waveform(chunk)
         if self._vad.is_speech_detected():
             self._speech_chunks += 1
+            self._active_chunks.append(chunk)
+            if len(self._active_chunks) > self._max_speech_chunks + 8:
+                self._active_chunks = self._active_chunks[-self._max_speech_chunks :]
             rms = float(np.sqrt(np.mean(chunk * chunk)))
             if self._speech_rms_ema == 0.0:
                 self._speech_rms_ema = rms
@@ -238,21 +284,34 @@ class VadAsrEngine:
         out = self._drain_vad()
         if out:
             self._reset_speech_tracking()
-            return out
+            return out, None
 
-        # Smart breath-valley split between 3.8s and 6.2s: cut at a brief 64ms energy dip
-        # instead of chopping mid-word at a fixed hard boundary.
+        # Smart breath-valley split between 3.8s and 6.2s with 0.35s tail overlap
+        # so forced splits never drop boundary syllables.
         should_soft_split = (
             self._speech_chunks >= self._soft_max_chunks and self._low_energy_streak >= 2
         )
         should_hard_split = self._speech_chunks >= self._max_speech_chunks
         if should_soft_split or should_hard_split:
+            overlap = self._active_chunks[-self._overlap_chunks :] if self._active_chunks else []
             self._vad.flush()
             out = self._drain_vad()
             self._vad.reset()
             self._reset_speech_tracking()
-            return out
-        return out
+            for ov in overlap:
+                self._vad.accept_waveform(ov)
+            return out, None
+
+        # Periodic incremental ASR preview while speaking (skipped when MT queue is busy)
+        preview: AsrPreview | None = None
+        if (
+            allow_preview
+            and self._speech_chunks >= self._preview_min_chunks
+            and (self._speech_chunks - self._last_preview_at_chunks) >= self._preview_interval_chunks
+        ):
+            self._last_preview_at_chunks = self._speech_chunks
+            preview = self._decode_preview()
+        return out, preview
 
     def flush(self) -> list[AsrSegment]:
         """Flush buffered speech at end of stream."""

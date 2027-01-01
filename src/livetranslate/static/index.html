@@ -234,6 +234,34 @@
     body.show-meta .meta { display: block; }
     body.hide-src .src-text { display: none; }
 
+    #live-preview {
+      display: none;
+      margin-top: 18px;
+      padding: 6px 4px 6px 18px;
+      border-left: 6px dashed rgba(56, 189, 248, 0.55);
+      opacity: 0.78;
+    }
+    #live-preview.show { display: block; }
+    #live-preview .preview-head {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-bottom: 6px;
+      font-size: 20px;
+      color: rgba(56, 189, 248, 0.85);
+    }
+    #live-preview .preview-text {
+      font-style: italic;
+      color: rgba(226, 232, 240, 0.82);
+      font-size: var(--src-size);
+      line-height: 1.28;
+    }
+    #live-preview.zh-mode .preview-text {
+      font-size: calc(var(--zh-size) * 0.78);
+      color: rgba(187, 247, 208, 0.88);
+      font-weight: 600;
+    }
+
     #empty-hint {
       position: fixed;
       inset: 0;
@@ -306,6 +334,10 @@
 
   <div id="stage">
     <div id="subtitles"></div>
+    <div id="live-preview">
+      <div class="preview-head"><span id="preview-lang">正在听写</span><span>…</span></div>
+      <div id="preview-text" class="preview-text"></div>
+    </div>
   </div>
 
   <div id="error-banner"></div>
@@ -313,6 +345,9 @@
   <script>
     const stage = document.getElementById("stage");
     const subtitlesEl = document.getElementById("subtitles");
+    const livePreviewEl = document.getElementById("live-preview");
+    const previewLangEl = document.getElementById("preview-lang");
+    const previewTextEl = document.getElementById("preview-text");
     const emptyHint = document.getElementById("empty-hint");
     const hintDetail = document.getElementById("hint-detail");
     const toolbar = document.getElementById("toolbar");
@@ -410,7 +445,23 @@
         children[i].classList.toggle("latest", i === children.length - 1);
         children[i].classList.toggle("old", i < children.length - 1);
       }
-      emptyHint.classList.toggle("hidden", children.length > 0);
+      const hasPreview = livePreviewEl.classList.contains("show");
+      emptyHint.classList.toggle("hidden", children.length > 0 || hasPreview);
+    }
+
+    function updatePreview(p) {
+      if (!p || !p.text) {
+        livePreviewEl.classList.remove("show", "zh-mode");
+        previewTextEl.textContent = "";
+        refreshLatestHighlight();
+        return;
+      }
+      previewLangEl.textContent = `正在听 · ${p.lang_label || ""}`;
+      previewTextEl.textContent = p.text;
+      livePreviewEl.classList.toggle("zh-mode", Boolean(p.is_zh));
+      livePreviewEl.classList.add("show");
+      refreshLatestHighlight();
+      scrollToBottom();
     }
 
     function upsertItem(item) {
@@ -613,6 +664,8 @@
           meterFill.style.width = Math.min(100, Math.round((msg.audio_level || 0) * 100)) + "%";
         } else if (msg.type === "asr") {
           upsertItem(msg.item);
+        } else if (msg.type === "preview") {
+          updatePreview(msg.preview);
         } else if (msg.type === "mt_delta") {
           appendDelta(msg.id, msg.delta);
         } else if (msg.type === "mt_done") {
@@ -620,6 +673,7 @@
         } else if (msg.type === "clear") {
           subtitlesEl.innerHTML = "";
           domMap.clear();
+          updatePreview(null);
           refreshLatestHighlight();
         }
       };
