@@ -347,7 +347,7 @@ class LiveTranslatePipeline:
             await self._emit_single_segment(flushed)
 
     async def _delayed_frag_flush(self) -> None:
-        """Flush incomplete trailing clause after 1.2s of silence, or max 4.5s while speech continues."""
+        """Flush incomplete trailing clause after 1.2s of silence, or max 7.5s while speech continues."""
         try:
             while self._segmenter.has_pending:
                 await asyncio.sleep(0.3)
@@ -355,7 +355,7 @@ class LiveTranslatePipeline:
                     return
                 age = time.monotonic() - self._carry_since_mono
                 speaking = self.asr is not None and self.asr.is_speech_active
-                if (not speaking and age >= 1.2) or age >= 4.5:
+                if (not speaking and age >= 1.2) or age >= 7.5:
                     await self._flush_pending_frag()
                     return
         except asyncio.CancelledError:

@@ -25,10 +25,45 @@ _ABBREV_RE = re.compile(
 # Sentence terminator followed by whitespace (or end-of-string)
 _SENT_END_RE = re.compile(r"([.?!…]+)(?=\s+|$)")
 _WORD_NORM_RE = re.compile(r"[^\w']+", re.UNICODE)
+_SUBTOKEN_RE = re.compile(r"[\w']+", re.UNICODE)
 
 
 def _norm_word(word: str) -> str:
     return _WORD_NORM_RE.sub("", word.lower())
+
+
+def _subtokens(text: str) -> list[str]:
+    """Split text into normalized subtokens across both spaces and hyphens (e.g. ubérisation-là -> ['ubérisation', 'là'])."""
+    return [m.group(0).lower() for m in _SUBTOKEN_RE.finditer(text)]
+
+
+def strip_emitted_overlap(prev_tail: list[str], nxt: str) -> str:
+    """Strip duplicated 0.35s audio-overlap prefix echoed from the end of the previous emitted sentence."""
+    s = nxt.strip()
+    if not prev_tail or not s:
+        return s
+
+    words = s.split()
+    if not words:
+        return s
+
+    # Case 1: Leading 2-4 words match the tail subtokens of the previous emitted sentence
+    # e.g. prev '...et de nous' -> nxt 'de nous suivre...' => 'suivre...'
+    norm_words = [_norm_word(w) for w in words]
+    max_k = min(4, len(prev_tail), len(words) - 1)
+    for k in range(max_k, 1, -1):
+        if prev_tail[-k:] == norm_words[:k] and all(norm_words[:k]):
+            rest = " ".join(words[k:]).strip(" ,;:-")
+            if rest:
+                return rest
+
+    # Case 2: Single dangling overlap word ending with sentence punctuation (e.g. prev '...ubérisation-là.' -> nxt 'là. Airbnb...')
+    if len(words) >= 2 and words[0][-1] in ".?!…," and norm_words[0] and norm_words[0] == prev_tail[-1]:
+        rest = " ".join(words[1:]).strip()
+        if rest:
+            return rest
+
+    return s
 
 
 def dedup_join(prev: str, nxt: str) -> str:
@@ -118,6 +153,7 @@ class SentenceAssembler:
 
     def __init__(self) -> None:
         self._carry: _CarryBuffer | None = None
+        self._last_emitted_tail: list[str] = []
 
     @property
     def has_pending(self) -> bool:
@@ -125,6 +161,12 @@ class SentenceAssembler:
 
     def clear(self) -> None:
         self._carry = None
+        self._last_emitted_tail = []
+
+    def _record_emitted(self, text: str) -> None:
+        toks = _subtokens(text)
+        if toks:
+            self._last_emitted_tail = toks[-5:]
 
     def flush(self) -> AsrSegment | None:
         """Force-emit any held trailing clause (e.g. on silence timeout or stream end)."""
@@ -132,8 +174,10 @@ class SentenceAssembler:
         self._carry = None
         if c is None or not c.text.strip():
             return None
+        txt = c.text.strip()
+        self._record_emitted(txt)
         return AsrSegment(
-            text=c.text.strip(),
+            text=txt,
             lang=c.lang,
             lang_label=c.lang_label,
             audio_duration_s=c.audio_s,
@@ -179,7 +223,10 @@ class SentenceAssembler:
             lang_label = seg.lang_label
             self._carry = None
         else:
-            combined_text = seg.text.strip()
+            cleaned = strip_emitted_overlap(self._last_emitted_tail, seg.text)
+            if not cleaned:
+                return []
+            combined_text = cleaned
             total_audio_s = seg.audio_duration_s
             total_lid_ms = seg.lid_ms
             total_asr_ms = seg.infer_ms
@@ -205,6 +252,7 @@ class SentenceAssembler:
             total_chars = max(1, sum(len(t) for t in ready_texts) + len(remainder))
             for idx, txt in enumerate(ready_texts):
                 share = len(txt) / total_chars
+                self._record_emitted(txt)
                 out.append(
                     AsrSegment(
                         text=txt,

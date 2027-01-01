@@ -25,10 +25,10 @@ class Settings:
     sample_rate: int = 16000
     vad_window_size: int = 512  # 32ms input chunk @ 16kHz (split to 256 for TEN-VAD)
     vad_threshold: float = 0.35
-    vad_min_silence_s: float = 0.30
+    vad_min_silence_s: float = 0.40
     vad_min_speech_s: float = 0.20
-    vad_soft_max_speech_s: float = 3.8
-    vad_max_speech_s: float = 5.8
+    vad_soft_max_speech_s: float = 5.2
+    vad_max_speech_s: float = 7.2
 
     # llama-server settings
     llama_host: str = "127.0.0.1"
