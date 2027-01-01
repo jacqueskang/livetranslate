@@ -659,8 +659,17 @@
         }
       }
 
-      const langLabel = item.lang_label || (item.lang ? item.lang.toUpperCase() : "");
-      const isDirectZh = item.lang === "zh" && !item.src;
+      const langCode = item.lang || "";
+      const langLabel = item.lang_label || (langCode ? langCode.toUpperCase() : "");
+      const isDirectZh = langCode === "zh" && !item.src;
+      row.lang = langCode;
+
+      // Only show per-line language badge when the language actually switches from the previous line;
+      // the top-right #mini-status pill already shows the current detected language globally.
+      const prevEl = row.el.previousElementSibling;
+      const prevRow = prevEl && prevEl.dataset ? domMap.get(Number(prevEl.dataset.id)) : null;
+      const showLangBadge = Boolean(langLabel && prevRow && prevRow.lang && prevRow.lang !== langCode);
+
       const hasSpk = typeof item.speaker === "number" && item.speaker >= 0 && item.speaker <= 3;
       row.el.classList.remove("spk-0", "spk-1", "spk-2", "spk-3");
       row.spkBadge.className = "spk-badge";
@@ -673,12 +682,12 @@
         row.spkBadge.textContent = "";
       }
 
-      row.langBadge.textContent = langLabel;
-      row.langBadge.style.display = langLabel ? "inline-block" : "none";
+      row.langBadge.textContent = showLangBadge ? langLabel : "";
+      row.langBadge.style.display = showLangBadge ? "inline-block" : "none";
       row.langBadge.classList.toggle("zh-direct", isDirectZh);
 
       row.srcEl.textContent = item.src || "";
-      row.srcRow.style.display = (hasSpk || langLabel || item.src) ? "flex" : "none";
+      row.srcRow.style.display = (hasSpk || showLangBadge || item.src) ? "flex" : "none";
 
       const cleanZh = (item.zh || "").replace(/\r?\n+/g, " ").trim();
       const hasZh = Boolean(cleanZh);
