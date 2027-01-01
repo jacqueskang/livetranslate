@@ -68,6 +68,7 @@ class LiveTranslatePipeline:
         self.current_lang_label: str = ""
         self.loop_file: bool = settings.loop_file
         self._last_activity_mono: float = time.monotonic()
+        self._last_mt_ctx: tuple[str, str, str, float] | None = None
         self._prefs_path: Path = settings.root / "data" / "ui_prefs.json"
         self.prefs: dict[str, Any] = self._load_prefs()
 
@@ -191,6 +192,7 @@ class LiveTranslatePipeline:
         self._last_activity_mono = time.monotonic()
         self._history.clear()
         self._live_preview = None
+        self._last_mt_ctx = None
         await self._broadcast({"type": "clear"})
 
     async def set_paused(self, paused: bool) -> None:
@@ -228,6 +230,7 @@ class LiveTranslatePipeline:
         self.error = None
         self.audio_level = 0.0
         self.loop_file = loop_file
+        self._last_mt_ctx = None
 
         if self.asr is not None:
             loop = asyncio.get_running_loop()
@@ -248,6 +251,7 @@ class LiveTranslatePipeline:
         self.error = None
         self.audio_level = 0.0
         self.loop_file = loop_file
+        self._last_mt_ctx = None
 
         if source == "auto":
             self.auto_mode = True
@@ -458,8 +462,13 @@ class LiveTranslatePipeline:
             t0 = time.perf_counter()
             ttft_ms = 0.0
             parts: list[str] = []
+            ctx: tuple[str, str] | None = None
+            if self._last_mt_ctx is not None:
+                ctx_lang, ctx_src, ctx_zh, ctx_ts = self._last_mt_ctx
+                if ctx_lang == item.lang and (time.monotonic() - ctx_ts) <= 18.0:
+                    ctx = (ctx_src, ctx_zh)
             try:
-                async for delta in self.mt.translate_stream(item.src):
+                async for delta in self.mt.translate_stream(item.src, context=ctx):
                     if not parts:
                         ttft_ms = (time.perf_counter() - t0) * 1000.0
                     parts.append(delta)
@@ -469,6 +478,8 @@ class LiveTranslatePipeline:
                 item.ttft_ms = round(ttft_ms, 0)
                 item.mt_ms = round((time.perf_counter() - t0) * 1000.0, 0)
                 item.done = True
+                if item.zh:
+                    self._last_mt_ctx = (item.lang, item.src, item.zh, time.monotonic())
                 log.info(
                     "[MT  #%d | TTFT=%.0fms, total=%.0fms] %s",
                     item.id, item.ttft_ms, item.mt_ms, item.zh,

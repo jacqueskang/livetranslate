@@ -20,6 +20,10 @@ LANG_LABELS: dict[str, str] = {
 
 ALLOWED_LANGS = set(LANG_LABELS.keys())
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+FILLER_RE = re.compile(
+    r"^(?:um+|uh+|uhm+|hmm+|hm+|mhm+|mm+|euh+|heu+|erm+)[\s.,!?…]*$",
+    re.IGNORECASE,
+)
 
 
 def format_lang_label(code: str) -> str:
@@ -232,7 +236,7 @@ class VadAsrEngine:
             self._parakeet.decode_stream(stream)
             infer_ms = (time.perf_counter() - t0) * 1000.0
             text = stream.result.text.strip()
-            if not text:
+            if not text or FILLER_RE.match(text):
                 return None
             needs_translation = True
 
@@ -287,7 +291,7 @@ class VadAsrEngine:
                 self._speech_rms_ema = rms
             elif rms >= self._speech_rms_ema * 0.45:
                 self._speech_rms_ema = 0.90 * self._speech_rms_ema + 0.10 * rms
-            if self._speech_rms_ema > 0.0 and rms < self._speech_rms_ema * 0.38:
+            if self._speech_rms_ema > 0.0 and rms < self._speech_rms_ema * 0.50:
                 self._low_energy_streak += 1
             else:
                 self._low_energy_streak = 0

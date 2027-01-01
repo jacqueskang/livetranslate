@@ -15,6 +15,12 @@ from .config import Settings
 log = logging.getLogger("livetranslate.mt")
 
 
+SYSTEM_PROMPT = (
+    "你是影视中文字幕翻译。将用户发的每句外语口语（可能含少量语音识别谐音错词）"
+    "结合上文自然意译为简体中文字幕。只输出当前这句的中文译文，不要解释。"
+)
+
+
 class HyMtTranslator:
     """Managed llama-server wrapper for local GGUF streaming translation (default: Qwen3.5-2B Q4_K_M, Apache 2.0)."""
 
@@ -108,21 +114,34 @@ class HyMtTranslator:
                 await asyncio.to_thread(self._proc.wait, 2.0)
         self._proc = None
 
-    async def translate_stream(self, text: str) -> AsyncIterator[str]:
-        """Yield incremental Simplified Chinese chunks from HY-MT1.5-1.8B (auto-restarts if crashed)."""
+    async def translate_stream(
+        self, text: str, context: tuple[str, str] | None = None
+    ) -> AsyncIterator[str]:
+        """Yield incremental Simplified Chinese chunks from Qwen3.5-2B (auto-restarts if crashed)."""
         if self._proc is None or self._proc.poll() is not None or self._client is None:
             log.warning("llama-server not running; restarting automatically...")
             await self.start()
-        async for chunk in self._stream_once(text):
+        async for chunk in self._stream_once(text, context=context):
             yield chunk
 
-    async def _stream_once(self, text: str) -> AsyncIterator[str]:
+    async def _stream_once(
+        self, text: str, context: tuple[str, str] | None = None
+    ) -> AsyncIterator[str]:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 
-        prompt = f"将以下文本翻译为简体中文，只输出翻译结果，不要解释：\n\n{text}"
+        messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if context is not None:
+            prev_src, prev_zh = context
+            prev_src = prev_src[-110:].lstrip()
+            prev_zh = prev_zh[-70:].lstrip()
+            if prev_src and prev_zh:
+                messages.append({"role": "user", "content": prev_src})
+                messages.append({"role": "assistant", "content": prev_zh})
+        messages.append({"role": "user", "content": text})
+
         payload = {
-            "messages": [{"role": "user", "content": prompt}],
+            "messages": messages,
             "temperature": self.settings.mt_temperature,
             "top_k": 20,
             "top_p": 0.6,
