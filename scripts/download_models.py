@@ -15,7 +15,6 @@ MODELS_DIR = ROOT / "models"
 LLAMA_DIR = ROOT / "bin" / "llama-cpp"
 
 SILERO_VAD_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx"
-SPEAKER_CAMPP_URL = "https://github.com/k2-fsa/sherpa-onnx/releases/download/speaker-recongition-models/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
 LLAMA_RELEASE_API = "https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=10"
 
 
@@ -66,15 +65,6 @@ def main() -> None:
         urllib.request.urlretrieve(SILERO_VAD_URL, vad_path)
     else:
         print("[skip] models/silero_vad.onnx already exists")
-
-    spk_dir = MODELS_DIR / "speaker"
-    spk_dir.mkdir(parents=True, exist_ok=True)
-    spk_path = spk_dir / "3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx"
-    if not spk_path.exists():
-        print("[download] 3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx (Apache 2.0)")
-        urllib.request.urlretrieve(SPEAKER_CAMPP_URL, spk_path)
-    else:
-        print("[skip] models/speaker/3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced.onnx already exists")
 
     print("[download] csukuangfj/sherpa-onnx-nemo-parakeet-tdt-0.6b-v3-int8")
     snapshot_download(
