@@ -8,9 +8,9 @@
     :root {
       --bg: #000000;
       --zh-color: #ffffff;
-      --zh-old: #a8b0bc;
+      --zh-old: #dbe2ec;
       --src-color: #d8c88a;
-      --src-old: #7f785c;
+      --src-old: #9b926f;
       --panel-bg: rgba(18, 20, 26, 0.92);
       --border: rgba(255, 255, 255, 0.14);
       --accent: #38bdf8;
@@ -152,7 +152,7 @@
     }
 
     .entry.old {
-      opacity: 0.38;
+      opacity: 0.78;
     }
     .entry.old .zh { color: var(--zh-old); }
     .entry.old .src-text { color: var(--src-old); }
@@ -445,9 +445,20 @@
 
     function refreshLatestHighlight() {
       const children = subtitlesEl.children;
+      // Keep the most recent entry that actually has Chinese text bright white,
+      // even when a newer untranslated ("…") entry is queued below it.
+      let latestZhIdx = children.length - 1;
+      for (let i = children.length - 1; i >= 0; i--) {
+        const zhEl = children[i].querySelector(".zh");
+        if (zhEl && !zhEl.classList.contains("waiting") && !zhEl.classList.contains("skipped") && zhEl.textContent.trim()) {
+          latestZhIdx = i;
+          break;
+        }
+      }
       for (let i = 0; i < children.length; i++) {
-        children[i].classList.toggle("latest", i === children.length - 1);
-        children[i].classList.toggle("old", i < children.length - 1);
+        const isBright = i >= latestZhIdx;
+        children[i].classList.toggle("latest", isBright);
+        children[i].classList.toggle("old", !isBright);
       }
       const hasPreview = livePreviewEl.classList.contains("show");
       emptyHint.classList.toggle("hidden", children.length > 0 || hasPreview);
