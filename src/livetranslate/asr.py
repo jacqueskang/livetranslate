@@ -24,6 +24,19 @@ FILLER_RE = re.compile(
     r"^(?:um+|uh+|uhm+|hmm+|hm+|mhm+|mm+|euh+|heu+|erm+)[\s.,!?…]*$",
     re.IGNORECASE,
 )
+ALPHA_RE = re.compile(r"[^A-Za-zÀ-ÿ0-9]+")
+VALID_TWO_LETTER_WORDS = {"no", "ok", "hi", "si", "va", "ça", "ca", "go", "oh", "ah"}
+
+
+def _is_asr_noise(text: str) -> bool:
+    if not text or FILLER_RE.match(text):
+        return True
+    alpha = ALPHA_RE.sub("", text).lower()
+    if len(alpha) <= 1:
+        return True
+    if len(alpha) == 2 and alpha not in VALID_TWO_LETTER_WORDS:
+        return True
+    return False
 
 
 def format_lang_label(code: str) -> str:
@@ -252,7 +265,7 @@ class VadAsrEngine:
             self._parakeet.decode_stream(stream)
             infer_ms = (time.perf_counter() - t0) * 1000.0
             text = stream.result.text.strip()
-            if not text or FILLER_RE.match(text):
+            if _is_asr_noise(text):
                 return None
             needs_translation = True
 
