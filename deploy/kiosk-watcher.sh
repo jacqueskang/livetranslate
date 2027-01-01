@@ -50,17 +50,12 @@ has_remote_session() {
   return 1
 }
 
-enable_usb_touch_wakeup() {
-  # Enable wakeup on USB root hubs, intermediate hubs, and HID/touchscreen devices
+disable_usb_spurious_wakeup() {
+  # Monitor-integrated USB hubs (e.g. G2Touch touchscreen) disconnect/reset when DP signal drops
+  # during S3 entry, immediately firing an XHC wake event if USB wakeup is enabled.
   for dev in /sys/bus/usb/devices/usb* /sys/bus/usb/devices/*; do
     [ -e "$dev/power/wakeup" ] || continue
-    local prod=""
-    prod="$(cat "$dev/product" 2>/dev/null || true)"
-    case "$prod" in
-      *Touch*|*Keyboard*|*Mouse*|*Hub*|*xHCI*)
-        echo enabled > "$dev/power/wakeup" 2>/dev/null || true
-        ;;
-    esac
+    echo disabled > "$dev/power/wakeup" 2>/dev/null || true
   done
 }
 
@@ -83,13 +78,15 @@ wake_display() {
 
 suspend_system() {
   local reason="${1:-idle}"
-  enable_usb_touch_wakeup
+  disable_usb_spurious_wakeup
+  # Clear manual sleep flag before entering S3 so it can never re-trigger on wake
+  curl -fsS -X POST --max-time 2 "$URL/api/wake" >/dev/null 2>&1 || true
   echo "[kiosk-watcher] Suspending system (S3 deep, reason=${reason})..."
   systemctl suspend || true
 
   # Wait briefly after S3 resume for USB/ALSA devices to settle
   sleep 3
-  enable_usb_touch_wakeup
+  disable_usb_spurious_wakeup
   local now_s
   now_s="$(date +%s)"
   WAKE_GRACE_UNTIL=$(( now_s + IDLE_SLEEP_S ))
@@ -120,7 +117,7 @@ stop_kiosk() {
 
 trap 'stop_kiosk; exit 0' TERM INT EXIT
 
-enable_usb_touch_wakeup
+disable_usb_spurious_wakeup
 echo "[kiosk-watcher] Watching DRM connectors (display off: ${IDLE_SLEEP_S}s, S3 suspend: ${SUSPEND_IDLE_S}s)..."
 while true; do
   HEALTH_JSON="$(get_health_json)"
