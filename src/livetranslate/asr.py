@@ -20,6 +20,9 @@ LANG_LABELS: dict[str, str] = {
 
 ALLOWED_LANGS = set(LANG_LABELS.keys())
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+LATIN_WORD_RE = re.compile(r"[A-Za-z]{3,}")
+PARAKEET_LOW_CONF_THRESHOLD = 0.72
+PARAKEET_DROP_CONF_THRESHOLD = 0.50
 FILLER_RE = re.compile(
     r"^(?:um+|uh+|uhm+|hmm+|hm+|mhm+|mm+|euh+|heu+|erm+)[\s.,!?…]*$",
     re.IGNORECASE,
@@ -209,24 +212,27 @@ class VadAsrEngine:
             self._last_speech_mono > 0.0 and (time.monotonic() - self._last_speech_mono) < 1.5
         )
 
-    def _detect_language(self, samples: np.ndarray, dur_s: float) -> tuple[str, float]:
+    def _detect_language(
+        self, samples: np.ndarray, dur_s: float, force: bool = False
+    ) -> tuple[str, float, bool]:
         if self._lid is None:
-            return self._last_lang, 0.0
+            return self._last_lang, 0.0, False
         # Short interjections (<0.9s) can mislead LID; stick with previous confident language
         if dur_s < 0.9:
-            return self._last_lang, 0.0
+            return self._last_lang, 0.0, False
 
         now = time.monotonic()
         silence_gap_s = max(0.0, (now - self._last_seg_mono) - dur_s) if self._last_seg_mono > 0 else 999.0
         need_lid = (
-            not self._lid_checked_once
+            force
+            or not self._lid_checked_once
             or silence_gap_s >= 5.0
             or self._segments_since_lid >= 4
         )
         self._last_seg_mono = now
         if not need_lid:
             self._segments_since_lid += 1
-            return self._last_lang, 0.0
+            return self._last_lang, 0.0, False
 
         t0 = time.perf_counter()
         stream = self._lid.create_stream()
@@ -237,37 +243,99 @@ class VadAsrEngine:
         self._segments_since_lid = 0
         # Restrict strictly to French / English / Chinese to avoid noisy TV misdetections
         if lang not in ALLOWED_LANGS:
-            return self._last_lang, lid_ms
+            return self._last_lang, lid_ms, True
         # Require at least 1.1s before switching between Chinese and French/English
         if dur_s < 1.1 and (lang == "zh") != (self._last_lang == "zh"):
-            return self._last_lang, lid_ms
+            return self._last_lang, lid_ms, True
         self._last_lang = lang
-        return lang, lid_ms
+        return lang, lid_ms, True
+
+    def _run_parakeet(self, samples: np.ndarray) -> tuple[str, float | None, float]:
+        t0 = time.perf_counter()
+        stream = self._parakeet.create_stream()
+        stream.accept_waveform(self.settings.sample_rate, samples)
+        self._parakeet.decode_stream(stream)
+        infer_ms = (time.perf_counter() - t0) * 1000.0
+        res = stream.result
+        text = res.text.strip()
+        lp = res.ys_log_probs
+        mean_p = float(np.mean(np.exp(lp))) if lp else None
+        return text, mean_p, infer_ms
+
+    def _run_sense_voice(self, samples: np.ndarray) -> tuple[str, str, float]:
+        assert self._sense_voice is not None
+        t0 = time.perf_counter()
+        stream = self._sense_voice.create_stream()
+        stream.accept_waveform(self.settings.sample_rate, samples)
+        self._sense_voice.decode_stream(stream)
+        infer_ms = (time.perf_counter() - t0) * 1000.0
+        text = stream.result.text.strip()
+        sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
+        return text, sv_lang, infer_ms
 
     def _decode_samples(self, samples: np.ndarray) -> AsrSegment | None:
         dur_s = len(samples) / self.settings.sample_rate
         if dur_s < 0.15:
             return None
 
-        lang, lid_ms = self._detect_language(samples, dur_s)
+        lang, lid_ms, lid_ran = self._detect_language(samples, dur_s)
 
-        t0 = time.perf_counter()
         if lang == "zh" and self._sense_voice is not None:
-            stream = self._sense_voice.create_stream()
-            stream.accept_waveform(self.settings.sample_rate, samples)
-            self._sense_voice.decode_stream(stream)
-            infer_ms = (time.perf_counter() - t0) * 1000.0
-            text = stream.result.text.strip()
-            sv_lang = (stream.result.lang or "").strip().strip("<|>").lower()
+            text, sv_lang, infer_ms = self._run_sense_voice(samples)
+            # If cached 'zh' produces non-Chinese or Latin gibberish, immediately re-check LID and rescue
+            suspicious_non_zh = (
+                not lid_ran
+                and dur_s >= 1.0
+                and sv_lang != "nospeech"
+                and (sv_lang != "zh" or not CJK_RE.search(text) or bool(LATIN_WORD_RE.search(text)))
+            )
+            if suspicious_non_zh:
+                lang2, lid_ms2, _ = self._detect_language(samples, dur_s, force=True)
+                lid_ms += lid_ms2
+                if lang2 != "zh":
+                    log.info("[LID rescue] SenseVoice suspicious (sv=%s, %r) -> switching to %s", sv_lang, text[:30], lang2)
+                    text, mean_p, pk_ms = self._run_parakeet(samples)
+                    infer_ms += pk_ms
+                    if _is_asr_noise(text) or (mean_p is not None and mean_p < PARAKEET_DROP_CONF_THRESHOLD):
+                        return None
+                    return AsrSegment(
+                        text=text,
+                        lang=lang2,
+                        lang_label=format_lang_label(lang2),
+                        audio_duration_s=dur_s,
+                        lid_ms=lid_ms,
+                        infer_ms=infer_ms,
+                        needs_translation=True,
+                    )
+
             if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
                 return None
             needs_translation = False
         else:
-            stream = self._parakeet.create_stream()
-            stream.accept_waveform(self.settings.sample_rate, samples)
-            self._parakeet.decode_stream(stream)
-            infer_ms = (time.perf_counter() - t0) * 1000.0
-            text = stream.result.text.strip()
+            text, mean_p, infer_ms = self._run_parakeet(samples)
+            # Low Parakeet token confidence (<0.72) signals language switch (e.g. sudden Chinese) or heavy noise
+            if mean_p is not None and mean_p < PARAKEET_LOW_CONF_THRESHOLD and dur_s >= 1.0:
+                if not lid_ran:
+                    lang2, lid_ms2, _ = self._detect_language(samples, dur_s, force=True)
+                    lid_ms += lid_ms2
+                    if lang2 == "zh" and self._sense_voice is not None:
+                        log.info("[LID rescue] Low Parakeet conf=%.2f (%r) -> switching to zh", mean_p, text[:30])
+                        text, sv_lang, sv_ms = self._run_sense_voice(samples)
+                        infer_ms += sv_ms
+                        if sv_lang == "nospeech" or not text or not CJK_RE.search(text):
+                            return None
+                        return AsrSegment(
+                            text=text,
+                            lang="zh",
+                            lang_label=format_lang_label("zh"),
+                            audio_duration_s=dur_s,
+                            lid_ms=lid_ms,
+                            infer_ms=infer_ms,
+                            needs_translation=False,
+                        )
+                if mean_p < PARAKEET_DROP_CONF_THRESHOLD:
+                    log.debug("Dropping ultra-low-confidence Parakeet output (conf=%.2f): %r", mean_p, text[:40])
+                    return None
             if _is_asr_noise(text):
                 return None
             needs_translation = True
