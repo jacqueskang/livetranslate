@@ -118,15 +118,31 @@ stop_kiosk() {
 trap 'stop_kiosk; exit 0' TERM INT EXIT
 
 disable_usb_spurious_wakeup
+LAST_LOOP_S="$(date +%s)"
 echo "[kiosk-watcher] Watching DRM connectors (display off: ${IDLE_SLEEP_S}s, S3 suspend: ${SUSPEND_IDLE_S}s)..."
 while true; do
+  NOW_S="$(date +%s)"
+  # Detect external S3 resume (e.g. physical power button suspend) via wall-clock jump
+  if [ $(( NOW_S - LAST_LOOP_S )) -gt 20 ]; then
+    echo "[kiosk-watcher] Detected system resume (clock jump $(( NOW_S - LAST_LOOP_S ))s) -> clearing screen and refreshing audio"
+    disable_usb_spurious_wakeup
+    WAKE_GRACE_UNTIL=$(( NOW_S + IDLE_SLEEP_S ))
+    SUSPEND_GRACE_UNTIL=$(( NOW_S + SUSPEND_IDLE_S ))
+    SCREEN_OFF=0
+    SSH_SKIP_LOGGED=0
+    DISPLAY=:0 xset +dpms dpms force on 2>/dev/null || true
+    DISPLAY=:0 xset s reset 2>/dev/null || true
+    curl -fsS -X POST --max-time 5 "$URL/api/wake" >/dev/null 2>&1 || true
+  fi
+  LAST_LOOP_S="$NOW_S"
+
   HEALTH_JSON="$(get_health_json)"
   IDLE_NOW="$(parse_idle_seconds "$HEALTH_JSON")"
-  NOW_S="$(date +%s)"
 
   # Immediate manual sleep triggered from touchscreen UI button
   if is_sleep_requested "$HEALTH_JSON"; then
     suspend_system "manual"
+    LAST_LOOP_S="$(date +%s)"
     sleep 2
     continue
   fi
@@ -175,6 +191,7 @@ while true; do
       fi
     else
       suspend_system "idle>=${SUSPEND_IDLE_S}s"
+      LAST_LOOP_S="$(date +%s)"
     fi
   else
     SSH_SKIP_LOGGED=0

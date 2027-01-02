@@ -204,18 +204,21 @@ class LiveTranslatePipeline:
         await self._broadcast({"type": "clear"})
 
     async def request_sleep(self) -> None:
-        """Signal kiosk-watcher to immediately suspend the machine (S3 deep)."""
+        """Clear stale buffer/screen and signal kiosk-watcher to suspend the machine (S3 deep)."""
         self.sleep_requested = True
-        log.info("Manual sleep requested via UI -> awaiting kiosk-watcher S3 suspend")
+        self._mt_pending.clear()
+        await self.clear_history()
+        log.info("Manual sleep requested via UI -> cleared queue/screen, awaiting kiosk-watcher S3 suspend")
         await self._broadcast_status()
 
     async def wake(self) -> None:
-        """Reset idle timer and re-open ALSA capture cleanly after system resume from S3 suspend."""
+        """Clear last session's screen/queue, reset idle timer, and re-open ALSA cleanly after S3 resume."""
         self.sleep_requested = False
+        self._mt_pending.clear()
+        await self.clear_history()
         self._last_activity_mono = time.monotonic()
-        self._cancel_pending_frag()
         self._last_mt_ctx = None
-        log.info("System resume wake received -> resetting idle timer and refreshing audio stream")
+        log.info("System resume wake received -> cleared screen/queue and refreshing audio stream")
         if self.auto_mode:
             await self.set_source("auto")
         elif self.source.startswith("alsa:"):

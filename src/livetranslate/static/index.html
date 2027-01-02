@@ -328,7 +328,7 @@
   </style>
 </head>
 <body>
-  <div id="toolbar">
+  <div id="toolbar" class="hidden">
     <div class="status-pill">
       <span id="status-dot" class="dot"></span>
       <span id="status-text">连接中...</span>
@@ -606,7 +606,7 @@
           if (document.activeElement !== sourceSelect) {
             toolbar.classList.add("hidden");
           }
-        }, 5000);
+        }, 6000);
       }
     }
 
@@ -620,8 +620,12 @@
         toolbar.classList.add("hidden");
       }
     });
-    toolbar.addEventListener("mouseenter", () => clearTimeout(hideTimer));
-    toolbar.addEventListener("mouseleave", () => showToolbar(true));
+    // Reset auto-hide timer on every touch/click inside toolbar (never cancel permanently,
+    // because touchscreens fire mouseenter on tap without firing mouseleave on release)
+    toolbar.addEventListener("pointerdown", () => showToolbar(true));
+    toolbar.addEventListener("click", () => showToolbar(true));
+    sourceSelect.addEventListener("change", () => showToolbar(true));
+    sourceSelect.addEventListener("blur", () => showToolbar(true));
 
     function scrollToBottom() {
       if (!autoScroll) {
@@ -997,6 +1001,7 @@
           domMap.clear();
           hasSeenSubtitle = false;
           cachedPreviewH = 0;
+          toolbar.classList.add("hidden");
           updatePreview(null);
           refreshLatestHighlight();
         }
