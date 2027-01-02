@@ -75,7 +75,6 @@ class VadAsrEngine:
         self.settings = settings
         self._last_lang: str = "fr"
         self._lid_checked_once: bool = False
-        self._segments_since_lid: int = 0
         self._last_seg_mono: float = 0.0
         self._last_speech_mono: float = 0.0
         self._speech_chunks: int = 0
@@ -200,7 +199,6 @@ class VadAsrEngine:
         self._reset_speech_tracking()
         self._in_buf = np.empty(0, dtype=np.float32)
         self._lid_checked_once = False
-        self._segments_since_lid = 0
 
     @property
     def speech_duration_s(self) -> float:
@@ -223,18 +221,16 @@ class VadAsrEngine:
 
         now = time.monotonic()
         silence_gap_s = max(0.0, (now - self._last_seg_mono) - dur_s) if self._last_seg_mono > 0 else 999.0
-        # In Chinese mode MT is completely idle, so checking LID on every >=0.9s segment costs
-        # zero translation latency and guarantees instant ZH -> FR/EN switch on the very first sentence.
+        # Event-driven LID: run on first utterance, after >=5s silence, while in direct-ZH mode
+        # (MT idle), or when forced by low Parakeet confidence (<0.72). Zero periodic overhead on TV.
         need_lid = (
             force
             or not self._lid_checked_once
             or self._last_lang == "zh"
             or silence_gap_s >= 5.0
-            or self._segments_since_lid >= 4
         )
         self._last_seg_mono = now
         if not need_lid:
-            self._segments_since_lid += 1
             return self._last_lang, 0.0, False
 
         t0 = time.perf_counter()
@@ -243,7 +239,6 @@ class VadAsrEngine:
         lang = (self._lid.compute(stream) or "").strip().lower()
         lid_ms = (time.perf_counter() - t0) * 1000.0
         self._lid_checked_once = True
-        self._segments_since_lid = 0
         # Restrict strictly to French / English / Chinese to avoid noisy TV misdetections
         if lang not in ALLOWED_LANGS:
             return self._last_lang, lid_ms, True
