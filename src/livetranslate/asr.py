@@ -223,9 +223,12 @@ class VadAsrEngine:
 
         now = time.monotonic()
         silence_gap_s = max(0.0, (now - self._last_seg_mono) - dur_s) if self._last_seg_mono > 0 else 999.0
+        # In Chinese mode MT is completely idle, so checking LID on every >=0.9s segment costs
+        # zero translation latency and guarantees instant ZH -> FR/EN switch on the very first sentence.
         need_lid = (
             force
             or not self._lid_checked_once
+            or self._last_lang == "zh"
             or silence_gap_s >= 5.0
             or self._segments_since_lid >= 4
         )
