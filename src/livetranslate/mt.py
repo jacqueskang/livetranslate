@@ -15,7 +15,10 @@ from .config import Settings
 log = logging.getLogger("livetranslate.mt")
 
 
-SYSTEM_PROMPT = "将口语意译为简洁精炼的简体中文字幕，只输出中文。"
+SYSTEM_PROMPT = (
+    "你是影视新闻中文字幕翻译。结合上文语境，自动修正当前句中可能的语音识别错词，"
+    "只将当前句意译为简洁自然的简体中文字幕。"
+)
 
 
 class HyMtTranslator:
@@ -122,19 +125,29 @@ class HyMtTranslator:
         if self._proc is None or self._proc.poll() is not None or self._client is None:
             log.warning("llama-server not running; restarting automatically...")
             await self.start()
-        async for chunk in self._stream_once(text):
+        async for chunk in self._stream_once(text, context=context):
             yield chunk
 
-    async def _stream_once(self, text: str) -> AsyncIterator[str]:
+    async def _stream_once(
+        self, text: str, context: tuple[str, str] | None = None
+    ) -> AsyncIterator[str]:
         if self._client is None:
             raise RuntimeError("HyMtTranslator is not started")
 
-        # Put static instruction in system role so llama-server hits prefix checkpoint (cache_n ~21)
+        # Keep system message identical across all calls so --cache-ram 64 hits prefix cache 100%.
+        # When queue is idle, include a compact 1-turn (prev_src, prev_zh) for context & ASR typo correction.
+        messages: list[dict[str, str]] = [{"role": "system", "content": SYSTEM_PROMPT}]
+        if context is not None:
+            prev_src, prev_zh = context
+            prev_src = prev_src[-75:].lstrip()
+            prev_zh = prev_zh[-38:].lstrip()
+            if prev_src and prev_zh:
+                messages.append({"role": "user", "content": prev_src})
+                messages.append({"role": "assistant", "content": prev_zh})
+        messages.append({"role": "user", "content": text})
+
         payload = {
-            "messages": [
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": text},
-            ],
+            "messages": messages,
             "temperature": self.settings.mt_temperature,
             "top_k": 20,
             "top_p": 0.6,

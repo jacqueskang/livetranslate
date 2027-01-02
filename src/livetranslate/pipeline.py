@@ -599,8 +599,16 @@ class LiveTranslatePipeline:
             t0 = time.perf_counter()
             ttft_ms = 0.0
             parts: list[str] = []
+            # Adaptive context: include compact 1-turn previous context when queue is idle
+            # (adds only ~0.6s with 2B+0.8B speculative decoding & prefix cache); automatically
+            # skip context whenever backlog builds up so fast speech (e.g. HugoDécrypte) never lags.
+            ctx: tuple[str, str] | None = None
+            if not self._mt_pending and self._last_mt_ctx is not None:
+                ctx_lang, ctx_src, ctx_zh, ctx_ts = self._last_mt_ctx
+                if (time.monotonic() - ctx_ts) <= 18.0 and (ctx_lang == item.lang or {ctx_lang, item.lang} <= {"fr", "en"}):
+                    ctx = (ctx_src, ctx_zh)
             try:
-                async for delta in self.mt.translate_stream(item.src):
+                async for delta in self.mt.translate_stream(item.src, context=ctx):
                     if not parts:
                         ttft_ms = (time.perf_counter() - t0) * 1000.0
                     parts.append(delta)
@@ -610,9 +618,11 @@ class LiveTranslatePipeline:
                 item.ttft_ms = round(ttft_ms, 0)
                 item.mt_ms = round((time.perf_counter() - t0) * 1000.0, 0)
                 item.done = True
+                if item.zh:
+                    self._last_mt_ctx = (item.lang, item.src, item.zh, time.monotonic())
                 log.info(
-                    "[MT  #%d | TTFT=%.0fms, total=%.0fms] %s",
-                    item.id, item.ttft_ms, item.mt_ms, item.zh,
+                    "[MT  #%d | TTFT=%.0fms, total=%.0fms%s] %s",
+                    item.id, item.ttft_ms, item.mt_ms, " | +ctx" if ctx else "", item.zh,
                 )
                 await self._broadcast({"type": "mt_done", "item": asdict(item)})
             except asyncio.CancelledError:
