@@ -16,8 +16,8 @@ log = logging.getLogger("livetranslate.mt")
 
 
 SYSTEM_PROMPT = (
-    "你是影视新闻中文字幕翻译。结合上文语境，自动修正当前句中可能的语音识别错词，"
-    "只将当前句意译为简洁自然的简体中文字幕。"
+    "你是实时中文字幕翻译机。结合上文意译当前句（遇听写小错按语境顺译），"
+    "只输出一行纯中文译文，严禁分析、解释或使用星号和换行。"
 )
 
 
@@ -142,17 +142,21 @@ class HyMtTranslator:
             prev_src = prev_src[-75:].lstrip()
             prev_zh = prev_zh[-38:].lstrip()
             if prev_src and prev_zh:
-                messages.append({"role": "user", "content": prev_src})
+                messages.append({"role": "user", "content": f"原文：{prev_src}"})
                 messages.append({"role": "assistant", "content": prev_zh})
-        messages.append({"role": "user", "content": text})
+        messages.append({"role": "user", "content": f"原文：{text}"})
 
+        # Dynamic token budget + hard stop sequences prevent the 2B model from ever
+        # slipping into multi-line chatbot/teacher explanations on short questions like 'Comment?'.
+        max_tok = min(self.settings.mt_max_tokens, max(32, int(len(text) * 1.15) + 12))
         payload = {
             "messages": messages,
             "temperature": self.settings.mt_temperature,
             "top_k": 20,
             "top_p": 0.6,
             "repeat_penalty": 1.05,
-            "max_tokens": self.settings.mt_max_tokens,
+            "max_tokens": max_tok,
+            "stop": ["\n", "**", "原句分析"],
             "stream": True,
             "cache_prompt": True,
             "chat_template_kwargs": {"enable_thinking": False},
